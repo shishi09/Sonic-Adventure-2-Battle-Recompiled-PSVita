@@ -9,7 +9,7 @@ OBJ=build/vita_obj; VPKDIR=build/vita_vpk; VPK=build/sa2b_vita.vpk
 TITLE_ID=SA2BVITA1; TITLE="Sonic Adventure 2 Battle"; PLAYDEF=""
 if [ "${SA2B_PLAY:-0}" = 1 ]; then
     OBJ=build/vita_obj_play; VPKDIR=build/vita_vpk_play; VPK=build/sa2b_vita_play.vpk
-    TITLE_ID=SA2BVITA2; TITLE="Sonic Adventure 2 Battle (jeu)"; PLAYDEF="-DSA2B_PLAY_BUILD=1"
+    TITLE_ID=SA2BVITA2; TITLE="Sonic Adventure 2 Battle"; PLAYDEF="-DSA2B_PLAY_BUILD=1"
 fi
 COMMON_FLAGS="-std=gnu++20 -mthumb -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2 -fno-math-errno -fno-trapping-math -g0 $PLAYDEF -Isrc -Ibuild/gen_vita"
 RT_FLAGS="$COMMON_FLAGS -fno-rtti"
