@@ -90,6 +90,16 @@ Tails/Eggman, Knuckles/Rouge); the host drives the menus and cutscenes. Co-op ha
 (`saves/coop`). In the game, **F1** opens the co-op menu (colours, name, Discord) and **T** the chat.
 All of it: [docs/COOP.md](docs/COOP.md).
 
+## PS Vita
+
+The game also runs on a PS Vita with homebrew, at 30 fps and 960x544, with its own controls and
+settings menu. You build it from your own disc, like the PC version, but by hand for now:
+[docs/VITA.md](docs/VITA.md).
+
+The PS Vita port is by **shishi09**, built on this project's recompiler and runtime. Like the PC
+version, it contains nothing of the game: the code modules and the bubble's pictures are made on
+your computer, from your disc.
+
 ## Building from source
 
 Windows, Visual Studio 2022 (clang-cl), CMake and Ninja, Python 3.
@@ -124,6 +134,12 @@ interrupts, threads, DVD, audio DSP, memory card, video) and hands the game's GX
   unchanged for the setup.
 - The launcher's button lettering is rendered from Vipnagorgialla by Typodermic Fonts (words as
   images; the font itself is not included).
+- PS Vita port: shishi09, under the same licence. It builds with [VitaSDK](https://vitasdk.org) and
+  links [vitaGL](https://github.com/Rinnegatamante/vitaGL),
+  [vitaShaRK](https://github.com/Rinnegatamante/vitaShaRK) and
+  [math-neon](https://github.com/andrepuschmann/math-neon) (see each project for its licence).
+  [VitaShell](https://github.com/TheOfficialFloW/VitaShell) and
+  [PSVshell](https://github.com/Electry/PSVshell) are only used on the console.
 
 Sonic Adventure 2: Battle is © SEGA. This project is not affiliated with or endorsed by SEGA or
 Nintendo. Please buy the game.
