@@ -1,0 +1,15 @@
+sa2b_pmu:
+  attributes: 0
+  version:
+    major: 1
+    minor: 0
+  main:
+    start: module_start
+    stop: module_stop
+  libraries:
+    SA2BPmuForUser:
+      syscall: true
+      functions:
+        - sa2bPmuVersion
+        - sa2bPmuProgram
+        - sa2bPmuRead

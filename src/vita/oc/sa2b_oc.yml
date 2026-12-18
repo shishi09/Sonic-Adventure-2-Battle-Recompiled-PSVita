@@ -1,0 +1,16 @@
+sa2b_oc:
+  attributes: 0
+  version:
+    major: 1
+    minor: 0
+  main:
+    start: module_start
+    stop: module_stop
+  libraries:
+    SA2BOcForUser:
+      syscall: true
+      functions:
+        - sa2bOcVersion
+        - sa2bOcState
+        - sa2bOcSetArm
+        - sa2bOcGetArm
