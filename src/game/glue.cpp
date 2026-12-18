@@ -30,6 +30,9 @@ extern "C" __declspec(dllexport) const rt::GameModule* sa2b_game_module() {
     m.hookTable = kHookTable;
     m.hookCount = kHookCount;
     m.hooks = g_hooks;
+    m.relHookTable = kRelHookTable;
+    m.relHookCount = kRelHookCount;
+    m.relHooks = g_relHooks;
     m.relModules = kRelModules;
     m.relModuleCount = kRelModuleCount;
     m.fnSlotCount = kFnSlotCount;

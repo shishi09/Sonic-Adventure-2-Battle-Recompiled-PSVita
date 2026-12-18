@@ -12,6 +12,11 @@ u32 dspRead16(u32 off);
 void dspWrite16(u32 off, u32 v);
 u32 exiRead32(u32 off);  // src/runtime/exi.cpp
 void exiWrite32(u32 off, u32 v);
+#if defined(__vita__)
+void gxNotePiBase(u32 value);
+extern u8* g_gxFastCur;
+extern u8* g_gxFastEnd;
+#endif
 
 namespace {
 u8 s_regs[0x10000];  // 0xCC000000-0xCC00FFFF
@@ -65,6 +70,26 @@ u32 mmio_rd(u32 a, int size) {
 void mmio_wr(u32 a, u32 v, int size) {
     const u32 o = a & 0xFFFF;
     if ((o & 0xFFF8) == 0x8000) {  // GX write-gather pipe
+#if defined(__vita__)
+        u8* p = g_gxFastCur;
+        if (p < g_gxFastEnd) [[likely]] {
+            if (size == 4) {
+                if (((v >> 24) - 0x45u) > 3u) [[likely]] {
+                    reinterpret_cast<GuestU32*>(p)->v = bswap32(v);
+                    g_gxFastCur = p + 4;
+                    return;
+                }
+            } else if (size == 2) {
+                reinterpret_cast<GuestU16*>(p)->v = bswap16(u16(v));
+                g_gxFastCur = p + 2;
+                return;
+            } else if (size == 1) {
+                *p = u8(v);
+                g_gxFastCur = p + 1;
+                return;
+            }
+        }
+#endif
         gxWrite(v, size);
         return;
     }
@@ -97,6 +122,9 @@ void mmio_wr(u32 a, u32 v, int size) {
         break;
     }
     if (o == 0x0020 || o == 0x0022) gxNoteCpRegister(o, v & 0xFFFF);
+#if defined(__vita__)
+    if ((o & ~3u) == 0x300Cu) gxNotePiBase(mmioGet32(0x300Cu));
+#endif
 }
 
 }  // namespace rt

@@ -456,6 +456,24 @@ void applyNames(Program& p, const std::string& text, const std::set<std::string>
         std::string addrS, name, lib;
         ls >> addrS >> name >> lib;
         if (name.empty()) continue;
+        const size_t colon = addrS.find(':');
+        if (colon != std::string::npos) {
+            const std::string modKey = addrS.substr(0, colon);
+            const u32 addr = u32(std::stoul(addrS.substr(colon + 1), nullptr, 16));
+            for (size_t i = 1; i < p.info.size(); i++) {
+                const std::string& mname = p.info[i].mod->name;
+                const size_t dot = mname.find('.');
+                const std::string stem = (dot == std::string::npos) ? mname : mname.substr(0, dot);
+                if (mname != modKey && stem != modKey) continue;
+                auto it = p.info[i].funcs.find(addr);
+                if (it != p.info[i].funcs.end()) {
+                    it->second.name = name;
+                    if (hleLibs.count(lib)) it->second.hle = true;
+                }
+                break;
+            }
+            continue;
+        }
         const u32 addr = u32(std::stoul(addrS, nullptr, 16));
         auto it = dol.funcs.find(addr);
         if (it == dol.funcs.end()) continue;

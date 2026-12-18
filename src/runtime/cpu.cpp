@@ -10,41 +10,155 @@
 #include <cstring>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <vector>
+#if defined(__vita__)
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include <pthread.h>
+#endif
 
 namespace rt {
 
 // ---- logging ----
+// Lock order: s_logIoLock (stdout / file writes) before s_logLock (state, pending text).
 static std::mutex s_logLock;
+static std::mutex s_logIoLock;
 static std::FILE* s_logFile = nullptr;  // logToFile: a copy of everything logged, each line timed
+// Wave 59 async mode (logSetAsync): log() only appends the timed text to s_pending, in memory. A
+// writer thread (Core 0 on Vita) writes it to stdout and the file 5 times a second, so
+// the caller (Core 1 game code, the Core 0 render loop) never waits for the memory card, nor for
+// another core's write holding the lock. Cost: the last ~200 ms of log can be lost in a crash.
+static std::atomic<bool> s_logAsync{false};
+static std::string s_pending;          // guarded by s_logLock
+static u64 s_logDropped = 0;           // bytes not kept because s_pending was full (s_logLock)
+static constexpr size_t kLogPendingMax = 1u << 20;
+static bool s_lineStart = true;        // s_logLock
 
 void logToFile(const char* path) {
+    std::lock_guard io(s_logIoLock);
     std::lock_guard g(s_logLock);
     s_logFile = std::fopen(path, "w");
 }
-void vlog(const char* fmt, va_list ap) {
-    std::lock_guard g(s_logLock);
-    va_list copy;
-    va_copy(copy, ap);
-    std::vfprintf(stdout, fmt, ap);
+#if defined(__vita__)
+void vitaScreenLog(const char* text);
+[[noreturn]] void vitaFatalHold(const char* msg);
+#endif
+
+namespace {
+double logClock() {
+    static const auto s_start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - s_start).count();
+}
+// Appends buf to out, with the "MM:SS.mmm " stamp at the start of each line. Holds s_logLock.
+void appendTimed(std::string& out, const char* buf, double t) {
+    char stamp[24];
+    const int sl = std::snprintf(stamp, sizeof stamp, "%02d:%06.3f ", int(t / 60), std::fmod(t, 60.0));
+    for (const char* p = buf; *p;) {
+        if (s_lineStart) out.append(stamp, size_t(sl));
+        const char* nl = std::strchr(p, '\n');
+        const size_t n = nl ? size_t(nl - p + 1) : std::strlen(p);
+        out.append(p, n);
+        s_lineStart = nl != nullptr;
+        p += n;
+    }
+}
+// Writes the pending async text out. Holds s_logIoLock (not s_logLock).
+void logWritePending(std::string& chunk) {
+    {
+        std::lock_guard g(s_logLock);
+        chunk.swap(s_pending);
+        if (s_logDropped) {
+            char b[96];
+            std::snprintf(b, sizeof b, "[log] %llu bytes dropped (writer behind)\n", (unsigned long long)s_logDropped);
+            s_logDropped = 0;
+            appendTimed(chunk, b, logClock());
+        }
+    }
+    if (chunk.empty()) return;
+    std::fwrite(chunk.data(), 1, chunk.size(), stdout);
     std::fflush(stdout);
     if (s_logFile) {
-        static const auto s_start = std::chrono::steady_clock::now();
-        static bool s_lineStart = true;
-        char buf[2048];
-        std::vsnprintf(buf, sizeof buf, fmt, copy);
-        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_start).count();
-        for (const char* p = buf; *p;) {
-            if (s_lineStart) std::fprintf(s_logFile, "%02d:%06.3f ", int(t / 60), std::fmod(t, 60.0));
-            const char* nl = std::strchr(p, '\n');
-            const size_t n = nl ? size_t(nl - p + 1) : std::strlen(p);
-            std::fwrite(p, 1, n, s_logFile);
-            s_lineStart = nl != nullptr;
-            p += n;
-        }
+        std::fwrite(chunk.data(), 1, chunk.size(), s_logFile);
         std::fflush(s_logFile);
     }
+    chunk.clear();
+}
+std::string s_writerChunk;  // the writer thread's buffer, reused (s_logIoLock)
+#if defined(__vita__)
+// A pthread (like the guest thread) so newlib stdio is set up for it; then moved to Core 0 at the
+// render thread's priority (68). A lower priority would let the render thread preempt it while it
+// holds s_logLock for its swap (a few us), and a Core 1 log() would then wait for whole render
+// slices. Its own CPU time is tiny: it sleeps 200 ms, swaps, and blocks in the card writes.
+void* logWriterThread(void*) {
+    sceKernelChangeThreadCpuAffinityMask(0, 0x10000);  // Core 0
+    sceKernelChangeThreadPriority(0, 68);
+    for (;;) {
+        sceKernelDelayThread(200 * 1000);
+        std::lock_guard io(s_logIoLock);
+        logWritePending(s_writerChunk);
+    }
+    return nullptr;
+}
+#endif
+}  // namespace
+
+void logFlush() {
+    if (!s_logAsync.load(std::memory_order_acquire)) return;
+    std::lock_guard io(s_logIoLock);
+    logWritePending(s_writerChunk);
+}
+
+void logSetAsync(bool on) {
+    if (!on || s_logAsync.load(std::memory_order_acquire)) return;
+#if defined(__vita__)
+    {
+        std::lock_guard g(s_logLock);
+        s_pending.reserve(128 * 1024);
+    }
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    const int rc = pthread_create(&th, &attr, logWriterThread, nullptr);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        log("[log] async writer thread failed (%d), log stays synchronous\n", rc);
+        return;
+    }
+    pthread_detach(th);
+    s_logAsync.store(true, std::memory_order_release);
+#endif
+}
+
+void vlog(const char* fmt, va_list ap) {
+    va_list copy;
+    va_copy(copy, ap);
+    char buf[2048];
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+#if defined(__vita__)
+    vitaScreenLog(buf);
+#endif
+    if (s_logAsync.load(std::memory_order_acquire)) {
+        const double t = logClock();
+        std::lock_guard g(s_logLock);
+        if (s_pending.size() < kLogPendingMax) appendTimed(s_pending, buf, t);
+        else s_logDropped += std::strlen(buf);
+        va_end(copy);
+        return;
+    }
+    std::lock_guard io(s_logIoLock);
+    std::lock_guard g(s_logLock);
+    std::vfprintf(stdout, fmt, copy);
     va_end(copy);
+    std::fflush(stdout);
+    if (s_logFile) {
+        std::string& out = s_writerChunk;
+        appendTimed(out, buf, logClock());
+        std::fwrite(out.data(), 1, out.size(), s_logFile);
+        std::fflush(s_logFile);
+        out.clear();  // empty again: the async writer swaps this buffer with s_pending
+    }
 }
 void log(const char* fmt, ...) {
     va_list ap;
@@ -97,38 +211,46 @@ static void dumpTrace() {
 }
 void dumpAllThreads() {
     std::lock_guard g(s_ringsLock);
-    std::fprintf(stdout, "[watch] %zu host threads ran guest code\n", s_rings.size());
+    std::fprintf(stdout, "[watch] %u host threads ran guest code\n", unsigned(s_rings.size()));
     for (size_t i = 0; i < s_rings.size(); i++) {
-        std::fprintf(stdout, "  thread %zu: %llu calls, last:\n", i, (unsigned long long)s_rings[i]->calls);
+        std::fprintf(stdout, "  thread %u: %llu calls, last:\n", unsigned(i), (unsigned long long)s_rings[i]->calls);
         dumpRing(s_rings[i], 12);
     }
     std::fflush(stdout);
 }
 
 [[noreturn]] void fatal(const char* fmt, ...) {
+    char fbuf[1024];
+    logFlush();  // async mode: what was logged before the fatal error goes first
     {
+        std::lock_guard io(s_logIoLock);
         std::lock_guard g(s_logLock);
-        std::fprintf(stdout, "\nFATAL: ");
         va_list ap;
         va_start(ap, fmt);
-        std::vfprintf(stdout, fmt, ap);
+        std::vsnprintf(fbuf, sizeof fbuf, fmt, ap);
         va_end(ap);
-        std::fprintf(stdout, "\n");
+        std::fprintf(stdout, "\nFATAL: %s\n", fbuf);
         if (s_logFile) {
-            std::fprintf(s_logFile, "FATAL: ");
-            va_start(ap, fmt);
-            std::vfprintf(s_logFile, fmt, ap);
-            va_end(ap);
-            std::fprintf(s_logFile, "\n");
+            std::fprintf(s_logFile, "FATAL: %s\n", fbuf);
             std::fflush(s_logFile);
         }
         if (g_traceOn) dumpTrace();
         std::fflush(stdout);
     }
+#if defined(__vita__)
+    vitaFatalHold(fbuf);
+#endif
     std::_Exit(1);
 }
 
 // ---- time base ----
+#if defined(__vita__)
+static const u64 s_vitaTb0 = sceKernelGetProcessTimeWide();
+u64 timebase() {
+    const u64 us = sceKernelGetProcessTimeWide() - s_vitaTb0;
+    return (us * 81ull) >> 1;  // 40.5 MHz = 40.5 ticks/us; overflows after >7000 years
+}
+#else
 static const auto s_t0 = std::chrono::steady_clock::now();
 u64 timebase() {
     const u64 ns = u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - s_t0).count());
@@ -138,6 +260,7 @@ u64 timebase() {
     // buffer looping (the "freeze with a loud beep").
     return ns / 1000000000ull * kTimebaseHz + ns % 1000000000ull * kTimebaseHz / 1000000000ull;
 }
+#endif
 u32 Ctx::timebaseLo() { return u32(timebase()); }
 u32 Ctx::timebaseHi() { return u32(timebase() >> 32); }
 
@@ -146,44 +269,79 @@ double hostFma(double a, double b, double c) { return std::fma(a, b, c); }
 // ---- paired-single quantization (GQR: load type 16-18, load scale 24-29, store type 0-2,
 // store scale 8-13; types 0 float, 4 u8, 5 u16, 6 s8, 7 s16; scale is 6-bit signed) ----
 namespace {
-int scaleOf(u32 v) { return (v & 0x20) ? int(v) - 64 : int(v); }
-double dequant(u32 ea, u32 type, int scale, u32& size) {
+constexpr float makePow2(int exp) {
+    float v = 1.0f;
+    if (exp > 0) {
+        for (int i = 0; i < exp; i++) v *= 2.0f;
+    } else if (exp < 0) {
+        for (int i = 0; i < -exp; i++) v *= 0.5f;
+    }
+    return v;
+}
+struct GqrScaleLut {
+    float dequant[64];
+    float quant[64];
+    constexpr GqrScaleLut() : dequant{}, quant{} {
+        for (int i = 0; i < 64; i++) {
+            const int s = (i & 0x20) ? (i - 64) : i;
+            dequant[i] = makePow2(-s);
+            quant[i] = makePow2(s);
+        }
+    }
+};
+constexpr GqrScaleLut kGqrLut{};
+
+inline float dequantFast(const u8* m, u32 ea, u32 type, u32 scaleIdx, u32& size) {
+    const float sc = kGqrLut.dequant[scaleIdx & 0x3Fu];
     switch (type) {
-    case 4: size = 1; return std::ldexp(double(rd8(ea)), -scale);
-    case 5: size = 2; return std::ldexp(double(rd16(ea)), -scale);
-    case 6: size = 1; return std::ldexp(double(s8(rd8(ea))), -scale);
-    case 7: size = 2; return std::ldexp(double(s16(rd16(ea))), -scale);
-    default: size = 4; return double(flt(rd32(ea)));
+    case 4: size = 1; return float(rd8_m(m, ea)) * sc;
+    case 5: size = 2; return float(rd16_m(m, ea)) * sc;
+    case 6: size = 1; return float(s8(rd8_m(m, ea))) * sc;
+    case 7: size = 2; return float(s16(rd16_m(m, ea))) * sc;
+    default: size = 4; return rdf32f_m(m, ea);
     }
 }
-void quant(u32 ea, u32 type, int scale, double v, u32& size) {
-    auto clampTo = [](double x, double lo, double hi) { return x < lo ? lo : (x > hi ? hi : x); };
+inline void quantFast(u8* m, u32 ea, u32 type, u32 scaleIdx, float v, u32& size) {
+    const float scaled = v * kGqrLut.quant[scaleIdx & 0x3Fu];
+    auto clampF = [](float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); };
     switch (type) {
-    case 4: size = 1; wr8(ea, u32(clampTo(std::ldexp(v, scale), 0, 255))); return;
-    case 5: size = 2; wr16(ea, u32(clampTo(std::ldexp(v, scale), 0, 65535))); return;
-    case 6: size = 1; wr8(ea, u32(s32(clampTo(std::ldexp(v, scale), -128, 127)))); return;
-    case 7: size = 2; wr16(ea, u32(s32(clampTo(std::ldexp(v, scale), -32768, 32767)))); return;
-    default: size = 4; wr32(ea, bits32(float(v))); return;
+    case 4: size = 1; wr8_m(m, ea, u32(s32(clampF(scaled, 0.f, 255.f)))); return;
+    case 5: size = 2; wr16_m(m, ea, u32(s32(clampF(scaled, 0.f, 65535.f)))); return;
+    case 6: size = 1; wr8_m(m, ea, u32(s32(clampF(scaled, -128.f, 127.f)))); return;
+    case 7: size = 2; wr16_m(m, ea, u32(s32(clampF(scaled, -32768.f, 32767.f)))); return;
+    default: size = 4; wrf32f_m(m, ea, v); return;
     }
 }
 }  // namespace
 
 void Ctx::psqLoad(int d, u32 ea, bool w, int i) {
+    u8* const m = g_mem;
     const u32 g = gqr[i];
-    const u32 type = (g >> 16) & 7;
-    const int scale = scaleOf((g >> 24) & 0x3F);
+    const u32 type = (g >> 16) & 7u;
+    if (type == 0u) [[likely]] {
+        f[d] = double(rdf32f_m(m, ea));
+        ps1[d] = w ? 1.0f : rdf32f_m(m, ea + 4);
+        return;
+    }
+    const u32 scaleIdx = (g >> 24) & 0x3Fu;
     u32 size;
-    f[d] = dequant(ea, type, scale, size);
-    ps1[d] = w ? 1.0 : dequant(ea + size, type, scale, size);
+    f[d] = double(dequantFast(m, ea, type, scaleIdx, size));
+    ps1[d] = w ? 1.0f : dequantFast(m, ea + size, type, scaleIdx, size);
 }
 
 void Ctx::psqStore(int s, u32 ea, bool w, int i) {
+    u8* const m = g_mem;
     const u32 g = gqr[i];
-    const u32 type = g & 7;
-    const int scale = scaleOf((g >> 8) & 0x3F);
+    const u32 type = g & 7u;
+    if (type == 0u) [[likely]] {
+        wrf32f_m(m, ea, float(f[s]));
+        if (!w) wrf32f_m(m, ea + 4, float(ps1[s]));
+        return;
+    }
+    const u32 scaleIdx = (g >> 8) & 0x3Fu;
     u32 size;
-    quant(ea, type, scale, f[s], size);
-    if (!w) quant(ea + size, type, scale, ps1[s], size);
+    quantFast(m, ea, type, scaleIdx, float(f[s]), size);
+    if (!w) quantFast(m, ea + size, type, scaleIdx, float(ps1[s]), size);
 }
 
 // ---- special registers ----
@@ -211,6 +369,7 @@ u32 Ctx::mfspr(u32 n) {
 void Ctx::mtmsr(u32 v) {
     const bool wasOff = !(msr & 0x8000);
     msr = v;
+    sched::aiConcEe();  // Wave 61
     if (wasOff && (msr & 0x8000)) poll();
 }
 

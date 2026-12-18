@@ -19,8 +19,15 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#if defined(__vita__)
+#include <psp2/kernel/threadmgr.h>
+#include <pthread.h>
+#endif
 
 namespace rt {
+// Wave 16: disc statistics for the Vita [waits] line (reads, bytes, modelled drive time).
+std::atomic<u64> g_dvdReads{0}, g_dvdBytes{0}, g_dvdBusyUs{0};
+void setFastDiscConfig(bool on);
 u64 gxFrames();  // src/runtime/gx.cpp
 
 namespace {
@@ -61,7 +68,11 @@ bool s_workerStarted = false;
 bool readRaw(u64 offset, void* dst, u32 len) {
     std::lock_guard g(s_discLock);
     if (!s_disc) return false;
+#if defined(_WIN32)
     _fseeki64(s_disc, s64(offset), SEEK_SET);
+#else
+    fseeko(s_disc, off_t(offset), SEEK_SET);
+#endif
     return std::fread(dst, 1, len, s_disc) == len;
 }
 
@@ -80,7 +91,7 @@ void complete(const Request& r, s32 result) {
             c.r[4] = r.block;
             c.call(r.callback);
         }
-    });
+    }, 6);
 }
 
 // ---- the drive's timing ----
@@ -93,9 +104,10 @@ void complete(const Request& r, s32 result) {
 // Dolphin's drive model uses, the reference this runtime is checked against.)
 const auto s_clock0 = std::chrono::steady_clock::now();
 double hostSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - s_clock0).count(); }
+std::atomic<bool> s_fastDiscCfg{false};  // Wave 16: config.ini fast_disc (Vita)
 bool fastDisc() {  // (asked once the command line has been read)
     static const bool fast = std::getenv("SA2_FAST_DISC") != nullptr;
-    return fast;
+    return fast || s_fastDiscCfg.load(std::memory_order_relaxed);
 }
 
 struct Drive {
@@ -169,9 +181,17 @@ struct Drive {
 } s_drive;
 
 void worker() {
+#if defined(__vita__)
+    // Pin DVD streaming to Core 0 above vitaGL render (prio 70) so Core 2 GX prep at 100%
+    // can never starve ADX music/voice streaming reads.
+    sceKernelChangeThreadCpuAffinityMask(0, 0x10000);  // Core 0
+    sceKernelChangeThreadPriority(0, 66);
+#endif
     profileRegisterThread();
     log("[dvd] drive timing: %s\n", fastDisc() ? "fast (--fast-disc)" : "as the console's drive");
+#if !defined(__vita__)
     std::vector<u8> buf;
+#endif
     for (;;) {
         Request r;
         {
@@ -180,16 +200,27 @@ void worker() {
             r = s_queue.front();
             s_queue.pop_front();
         }
+        const double reqTime = hostSeconds();
+#if defined(__vita__)
+        // Read directly into guest MEM1 to avoid multi-MB temporary heap allocations on PS Vita.
+        const bool ok = readRaw(r.offset, hostp(r.addr), r.length);
+#else
         buf.resize(r.length);
         const bool ok = readRaw(r.offset, buf.data(), r.length);
+#endif
         // A read takes as long as on the console's drive: the game's streams (music, the movie
         // layers of cutscenes) start when their data arrives, and cutscenes are timed for that.
         // --fast-disc (SA2_FAST_DISC): nearly instant instead.
-        const double start = std::max(hostSeconds(), s_drive.busyUntil);
+        const double start = std::max(reqTime, s_drive.busyUntil);
         const double done = fastDisc() ? start + 0.0005 + r.length / 16e6 : s_drive.read(r.offset, r.length, start);
         s_drive.busyUntil = done;
+        g_dvdReads.fetch_add(1, std::memory_order_relaxed);
+        g_dvdBytes.fetch_add(r.length, std::memory_order_relaxed);
+        g_dvdBusyUs.fetch_add(u64((done - start) * 1e6), std::memory_order_relaxed);
         sleepUntil(s_clock0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(done)), false);
+#if !defined(__vita__)
         if (ok) std::memcpy(hostp(r.addr), buf.data(), r.length);
+#endif
         complete(r, ok ? s32(r.length) : -1);
     }
 }
@@ -231,7 +262,17 @@ void submit(u32 block, u32 addr, u32 length, u64 offset, u32 callback, u32 comma
     std::lock_guard g(s_qLock);
     if (!s_workerStarted) {
         s_workerStarted = true;
+#if defined(__vita__)
+        pthread_t pt;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_create(&pt, &attr, [](void*) -> void* { worker(); return nullptr; }, nullptr);
+        pthread_attr_destroy(&attr);
+#else
         std::thread(worker).detach();
+#endif
     }
     s_queue.push_back({block, addr, length, callback, offset, seq});
     s_qCv.notify_one();
@@ -345,7 +386,7 @@ HLE(DVDCancelAsync) {  // (block, callback)
         ic.r[3] = 0;
         ic.r[4] = block;
         ic.call(cb);
-    });
+    }, 6);
     c.r[3] = 1;
 }
 HLE(DVDCancel) {
@@ -354,4 +395,6 @@ HLE(DVDCancel) {
     c.r[3] = 0;
 }
 
+// Wave 16: config.ini fast_disc = 1 makes reads nearly instant (A/B for the intro).
+void setFastDiscConfig(bool on) { s_fastDiscCfg.store(on, std::memory_order_relaxed); }
 }  // namespace rt

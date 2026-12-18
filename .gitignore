@@ -21,3 +21,11 @@ setup_work/
 # Assistant notes stay local
 CLAUDE.md
 .claude/
+
+# Local disc & Vita build artifacts
+disc/
+orig/
+build/
+*.rvz
+*.iso
+*.gcm

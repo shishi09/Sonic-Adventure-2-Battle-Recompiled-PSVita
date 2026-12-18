@@ -20,14 +20,17 @@ static bool readFile(const std::filesystem::path& p, std::vector<u8>& out) {
 
 int main(int argc, char** argv) {
     std::string dolPath, relDir, funcsOut, outDir, namesPath, patchesPath;
-    for (int i = 1; i + 1 < argc; i += 2) {
+    bool vitaMode = false;
+    for (int i = 1; i < argc; i++) {
         std::string k = argv[i];
-        if (k == "--dol") dolPath = argv[i + 1];
-        else if (k == "--rels") relDir = argv[i + 1];
-        else if (k == "--funcs") funcsOut = argv[i + 1];
-        else if (k == "--out") outDir = argv[i + 1];
-        else if (k == "--names") namesPath = argv[i + 1];
-        else if (k == "--patches") patchesPath = argv[i + 1];
+        if (k == "--vita") { vitaMode = true; continue; }
+        if (i + 1 >= argc) break;
+        if (k == "--dol") dolPath = argv[++i];
+        else if (k == "--rels") relDir = argv[++i];
+        else if (k == "--funcs") funcsOut = argv[++i];
+        else if (k == "--out") outDir = argv[++i];
+        else if (k == "--names") namesPath = argv[++i];
+        else if (k == "--patches") patchesPath = argv[++i];
     }
     if (dolPath.empty()) {
         std::fprintf(stderr, "usage: sa2recompile --dol main.dol [--rels dir] [--funcs out.tsv]\n");
@@ -87,7 +90,7 @@ int main(int argc, char** argv) {
     }
     if (!outDir.empty()) {
         EmitStats st;
-        auto files = emitProgram(prog, st);
+        auto files = emitProgram(prog, st, 24, 60000, vitaMode);
         std::filesystem::create_directories(outDir);
         u64 bytes = 0;
         for (auto& f : files) {

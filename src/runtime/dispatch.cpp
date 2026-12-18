@@ -42,10 +42,19 @@ void registerDol() {
     for (u32 i = 0; i < kDolFuncCount; i++) dispatchRegister(kDolFuncs[i].addr, kDolFuncs[i].fn);
 }
 
+#if defined(__vita__)
+const RelModuleCode* vitaLoadRelModule(u32 id);
+void vitaMarkRelUnlinked(u32 id);
+#endif
+
 static const RelModuleCode* relCode(u32 id) {
+#if defined(__vita__)
+    return vitaLoadRelModule(id);
+#else
     for (u32 i = 0; i < kRelModuleCount; i++)
         if (kRelModules[i].id == id) return &kRelModules[i];
     return nullptr;
+#endif
 }
 
 std::atomic<u64> g_relLinkFrame[256];      // game frame at which each module was last linked (+1; 0 = never)
@@ -87,6 +96,9 @@ void unregisterRelModule(u32 id) {
     const RelModuleCode* m = relCode(id);
     if (m) log("[rel] unlinked module %u (%s)\n", id, m->file);
     g_relLinked[id & 255] = false;
+#if defined(__vita__)
+    vitaMarkRelUnlinked(id);
+#endif
     if (g_relLinkHook) g_relLinkHook(id, false);
     // Test runs: SA2_STOP_ON_UNLINK=<id> ends the run when that module goes (e.g. an event ended).
     if (const char* s = std::getenv("SA2_STOP_ON_UNLINK"); s && u32(std::atoi(s)) == id) g_stopRequested = true;
@@ -96,6 +108,7 @@ void unregisterRelModule(u32 id) {
 
 void Ctx::call(u32 addr) {
     if (GuestFn fn = dispatchLookup(addr)) [[likely]] {
+#if !defined(__vita__)
         // The task system calling a task's function (it names it in kTaskFnVar first): what the
         // task draws is tagged with it (src/runtime/gx.cpp), for in-between frames.
         if (addr == rd32(kTaskFnVar)) {
@@ -104,6 +117,7 @@ void Ctx::call(u32 addr) {
             gxTaskLeave();
             return;
         }
+#endif
         fn(*this);
         return;
     }

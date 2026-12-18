@@ -14,10 +14,28 @@
 // runtime functions below from sa2b.exe (RT_API) and owns the state its code touches all the time
 // (the guest memory base copy, the interrupt flag, REL bases: plain globals there); the runtime
 // reaches that state through pointers set when it loads the module (src/runtime/game.cpp).
+#if defined(_WIN32)
 #if defined(SA2B_GAME_DLL)
 #define RT_API __declspec(dllimport)
 #else
 #define RT_API __declspec(dllexport)
+#endif
+#else
+#define RT_API
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+#define RT_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define RT_NOINLINE __attribute__((noinline)) inline
+#else
+#define RT_ALWAYS_INLINE inline
+#define RT_NOINLINE inline
+#endif
+
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+// Cortex-A9 (VFPv3) has no hardware single-rounding FMA; VitaSDK's libm fma() simply runs
+// vmla.f64 out-of-line. Defining it inline removes ~2,584 bl fma calls and register spills in main.dol.
+#define __builtin_fma(a, b, c) (((double)(a)) * ((double)(b)) + ((double)(c)))
 #endif
 
 namespace rt {
@@ -44,6 +62,9 @@ extern volatile u32 g_irqPending;  // nonzero when an interrupt waits for a safe
 extern bool g_traceOn;
 // Load bases of REL sections, set by OSLink: [module id][section].
 extern u32 g_relBase[256][32];
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+extern u32 g_profCurFn;
+#endif
 #else
 extern volatile u32* g_irqPendingPtr;
 extern bool* g_traceOnPtr;
@@ -51,6 +72,10 @@ extern u32 (*g_relBasePtr)[32];
 #define g_irqPending (*::rt::g_irqPendingPtr)
 #define g_traceOn (*::rt::g_traceOnPtr)
 #define g_relBase g_relBasePtr  // (unqualified: rt::g_relBase is written too)
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+extern u32* g_profCurFnPtr;
+#define g_profCurFn (*::rt::g_profCurFnPtr)
+#endif
 #endif
 
 inline u8* hostp(u32 a) {
@@ -59,6 +84,11 @@ inline u8* hostp(u32 a) {
 inline bool is_mmio(u32 a) { return (a >> 24) == 0xCC; }
 RT_API u32 mmio_rd(u32 a, int size);
 RT_API void mmio_wr(u32 a, u32 v, int size);
+#if defined(SA2B_GAME_DLL) && (defined(__vita__) || defined(SA2B_VITA_BUILD))
+extern u8* g_gxFastCur;
+extern u8* g_gxFastEnd;
+void gxWrite(u32 v, int size);
+#endif
 
 inline u32 bswap32(u32 v) { return __builtin_bswap32(v); }
 inline u16 bswap16(u16 v) { return __builtin_bswap16(v); }
@@ -67,48 +97,232 @@ inline double dbl(u64 v) { return __builtin_bit_cast(double, v); }
 inline u32 bits32(float v) { return __builtin_bit_cast(u32, v); }
 inline float flt(u32 v) { return __builtin_bit_cast(float, v); }
 
-inline u32 rd32(u32 a) {
-    if (is_mmio(a)) [[unlikely]] return mmio_rd(a, 4);
+struct __attribute__((packed)) GuestU32 { u32 v; };
+struct __attribute__((packed)) GuestU16 { u16 v; };
+
+RT_NOINLINE u32 rd32_slow(u32 a) {
+    if (is_mmio(a)) return mmio_rd(a, 4);
     u32 v;
     __builtin_memcpy(&v, hostp(a), 4);
     return bswap32(v);
 }
-inline u32 rd16(u32 a) {
-    if (is_mmio(a)) [[unlikely]] return mmio_rd(a, 2);
+RT_NOINLINE u32 rd16_slow(u32 a) {
+    if (is_mmio(a)) return mmio_rd(a, 2);
     u16 v;
     __builtin_memcpy(&v, hostp(a), 2);
     return bswap16(v);
 }
-inline u32 rd8(u32 a) {
-    if (is_mmio(a)) [[unlikely]] return mmio_rd(a, 1);
+RT_NOINLINE u32 rd8_slow(u32 a) {
+    if (is_mmio(a)) return mmio_rd(a, 1);
     return *hostp(a);
 }
-inline void wr32(u32 a, u32 v) {
-    if (is_mmio(a)) [[unlikely]] return mmio_wr(a, v, 4);
+RT_NOINLINE void wr32_slow(u32 a, u32 v) {
+#if defined(SA2B_GAME_DLL) && (defined(__vita__) || defined(SA2B_VITA_BUILD))
+    if ((a & 0xFFFFFFF8u) == 0xCC008000u) [[likely]] {
+        u8* p = g_gxFastCur;
+        if (p < g_gxFastEnd && ((v >> 24) - 0x45u) > 3u) [[likely]] {
+            reinterpret_cast<GuestU32*>(p)->v = bswap32(v);
+            g_gxFastCur = p + 4;
+            return;
+        }
+        gxWrite(v, 4);
+        return;
+    }
+#endif
+    if (is_mmio(a)) return mmio_wr(a, v, 4);
     v = bswap32(v);
     __builtin_memcpy(hostp(a), &v, 4);
 }
-inline void wr16(u32 a, u32 v) {
-    if (is_mmio(a)) [[unlikely]] return mmio_wr(a, v & 0xFFFF, 2);
+RT_NOINLINE void wr16_slow(u32 a, u32 v) {
+#if defined(SA2B_GAME_DLL) && (defined(__vita__) || defined(SA2B_VITA_BUILD))
+    if ((a & 0xFFFFFFF8u) == 0xCC008000u) [[likely]] {
+        u8* p = g_gxFastCur;
+        if (p < g_gxFastEnd) [[likely]] {
+            reinterpret_cast<GuestU16*>(p)->v = bswap16(u16(v));
+            g_gxFastCur = p + 2;
+            return;
+        }
+        gxWrite(v & 0xFFFF, 2);
+        return;
+    }
+#endif
+    if (is_mmio(a)) return mmio_wr(a, v & 0xFFFF, 2);
     const u16 s = bswap16(u16(v));
     __builtin_memcpy(hostp(a), &s, 2);
 }
-inline void wr8(u32 a, u32 v) {
-    if (is_mmio(a)) [[unlikely]] return mmio_wr(a, v & 0xFF, 1);
+RT_NOINLINE void wr8_slow(u32 a, u32 v) {
+#if defined(SA2B_GAME_DLL) && (defined(__vita__) || defined(SA2B_VITA_BUILD))
+    if ((a & 0xFFFFFFF8u) == 0xCC008000u) [[likely]] {
+        u8* p = g_gxFastCur;
+        if (p < g_gxFastEnd) [[likely]] {
+            *p = u8(v);
+            g_gxFastCur = p + 1;
+            return;
+        }
+        gxWrite(v & 0xFF, 1);
+        return;
+    }
+#endif
+    if (is_mmio(a)) return mmio_wr(a, v & 0xFF, 1);
     *hostp(a) = u8(v);
 }
-inline double rdf32(u32 a) { return double(flt(rd32(a))); }
-inline double rdf64(u32 a) { return dbl(u64(rd32(a)) << 32 | rd32(a + 4)); }
-inline void wrf32(u32 a, double v) { wr32(a, bits32(float(v))); }
-inline void wrf64(u32 a, double v) {
-    const u64 b = bits64(v);
-    wr32(a, u32(b >> 32));
-    wr32(a + 4, u32(b));
+
+RT_ALWAYS_INLINE u32 rd32_m(const u8* m, u32 a) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return rd32_slow(a);
+    return bswap32(reinterpret_cast<const GuestU32*>(m + (a & 0x01FFFFFFu))->v);
 }
+RT_ALWAYS_INLINE u32 rd16_m(const u8* m, u32 a) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return rd16_slow(a);
+    return bswap16(reinterpret_cast<const GuestU16*>(m + (a & 0x01FFFFFFu))->v);
+}
+RT_ALWAYS_INLINE u32 rd8_m(const u8* m, u32 a) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return rd8_slow(a);
+    return *(m + (a & 0x01FFFFFFu));
+}
+RT_ALWAYS_INLINE void wr32_m(u8* m, u32 a, u32 v) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return wr32_slow(a, v);
+    reinterpret_cast<GuestU32*>(m + (a & 0x01FFFFFFu))->v = bswap32(v);
+}
+RT_ALWAYS_INLINE void wr16_m(u8* m, u32 a, u32 v) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return wr16_slow(a, v);
+    reinterpret_cast<GuestU16*>(m + (a & 0x01FFFFFFu))->v = bswap16(u16(v));
+}
+RT_ALWAYS_INLINE void wr8_m(u8* m, u32 a, u32 v) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return wr8_slow(a, v);
+    *(m + (a & 0x01FFFFFFu)) = u8(v);
+}
+RT_ALWAYS_INLINE double rdf32_m(const u8* m, u32 a) { return double(flt(rd32_m(m, a))); }
+RT_ALWAYS_INLINE float rdf32f_m(const u8* m, u32 a) { return flt(rd32_m(m, a)); }
+RT_ALWAYS_INLINE double rdf64_m(const u8* m, u32 a) { return dbl(u64(rd32_m(m, a)) << 32 | rd32_m(m, a + 4)); }
+RT_ALWAYS_INLINE void wrf32_m(u8* m, u32 a, double v) { wr32_m(m, a, bits32(float(v))); }
+RT_ALWAYS_INLINE void wrf32f_m(u8* m, u32 a, float v) { wr32_m(m, a, bits32(v)); }
+RT_ALWAYS_INLINE void wrf64_m(u8* m, u32 a, double v) {
+    const u64 b = bits64(v);
+    wr32_m(m, a, u32(b >> 32));
+    wr32_m(m, a + 4, u32(b));
+}
+
+// Direct unchecked MEM1 helpers for guaranteed MEM1 base registers (r1/r2/r13).
+RT_ALWAYS_INLINE u32 rd32_mem(const u8* m, u32 a) {
+    return bswap32(reinterpret_cast<const GuestU32*>(m + (a & 0x01FFFFFFu))->v);
+}
+RT_ALWAYS_INLINE u32 rd16_mem(const u8* m, u32 a) {
+    return bswap16(reinterpret_cast<const GuestU16*>(m + (a & 0x01FFFFFFu))->v);
+}
+RT_ALWAYS_INLINE u32 rd8_mem(const u8* m, u32 a) {
+    return *(m + (a & 0x01FFFFFFu));
+}
+RT_ALWAYS_INLINE void wr32_mem(u8* m, u32 a, u32 v) {
+    reinterpret_cast<GuestU32*>(m + (a & 0x01FFFFFFu))->v = bswap32(v);
+}
+RT_ALWAYS_INLINE void wr16_mem(u8* m, u32 a, u32 v) {
+    reinterpret_cast<GuestU16*>(m + (a & 0x01FFFFFFu))->v = bswap16(u16(v));
+}
+RT_ALWAYS_INLINE void wr8_mem(u8* m, u32 a, u32 v) {
+    *(m + (a & 0x01FFFFFFu)) = u8(v);
+}
+RT_ALWAYS_INLINE double rdf32_mem(const u8* m, u32 a) { return double(flt(rd32_mem(m, a))); }
+RT_ALWAYS_INLINE float rdf32f_mem(const u8* m, u32 a) { return flt(rd32_mem(m, a)); }
+RT_ALWAYS_INLINE double rdf64_mem(const u8* m, u32 a) { return dbl(u64(rd32_mem(m, a)) << 32 | rd32_mem(m, a + 4)); }
+RT_ALWAYS_INLINE void wrf32_mem(u8* m, u32 a, double v) { wr32_mem(m, a, bits32(float(v))); }
+RT_ALWAYS_INLINE void wrf32f_mem(u8* m, u32 a, float v) { wr32_mem(m, a, bits32(v)); }
+RT_ALWAYS_INLINE void wrf64_mem(u8* m, u32 a, double v) {
+    const u64 b = bits64(v);
+    wr32_mem(m, a, u32(b >> 32));
+    wr32_mem(m, a + 4, u32(b));
+}
+
+// Wave 64: memory base of the translated code. Every generated DOL/REL function declares
+// `const GMem _m{g_mem};`: it holds g_mem - 0x80000000, so the guest address of a MEM1 access is
+// added as is instead of masked first (one ARM instruction less per access, ~7 % of the generated
+// code). Exact for the range the checked helpers test (0x80000000..0x81FFFFFF, a & 0x01FFFFFF ==
+// a - 0x80000000 there) and for the unchecked ones, which the recompiler only emits for r1/r2/r13
+// and constant MEM1 addresses. Ctx methods and natives that take a plain u8* get the real base back
+// through the conversion; natives never use GMem.
+struct GMem {
+    u8* b;  // g_mem - 0x80000000 (outside the buffer: only ever used with a MEM1 address added)
+    explicit GMem(u8* m) : b(m - 0x80000000u) {}
+    operator u8*() const { return b + 0x80000000u; }
+};
+RT_ALWAYS_INLINE u32 rd32_m(GMem m, u32 a) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return rd32_slow(a);
+    return bswap32(reinterpret_cast<const GuestU32*>(m.b + a)->v);
+}
+RT_ALWAYS_INLINE u32 rd16_m(GMem m, u32 a) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return rd16_slow(a);
+    return bswap16(reinterpret_cast<const GuestU16*>(m.b + a)->v);
+}
+RT_ALWAYS_INLINE u32 rd8_m(GMem m, u32 a) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return rd8_slow(a);
+    return *reinterpret_cast<const u8*>(m.b + a);
+}
+RT_ALWAYS_INLINE void wr32_m(GMem m, u32 a, u32 v) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return wr32_slow(a, v);
+    reinterpret_cast<GuestU32*>(m.b + a)->v = bswap32(v);
+}
+RT_ALWAYS_INLINE void wr16_m(GMem m, u32 a, u32 v) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return wr16_slow(a, v);
+    reinterpret_cast<GuestU16*>(m.b + a)->v = bswap16(u16(v));
+}
+RT_ALWAYS_INLINE void wr8_m(GMem m, u32 a, u32 v) {
+    if ((a >> 25) != 0x40u) [[unlikely]] return wr8_slow(a, v);
+    *reinterpret_cast<u8*>(m.b + a) = u8(v);
+}
+RT_ALWAYS_INLINE u32 rd32_mem(GMem m, u32 a) { return bswap32(reinterpret_cast<const GuestU32*>(m.b + a)->v); }
+RT_ALWAYS_INLINE u32 rd16_mem(GMem m, u32 a) { return bswap16(reinterpret_cast<const GuestU16*>(m.b + a)->v); }
+RT_ALWAYS_INLINE u32 rd8_mem(GMem m, u32 a) { return *reinterpret_cast<const u8*>(m.b + a); }
+RT_ALWAYS_INLINE void wr32_mem(GMem m, u32 a, u32 v) { reinterpret_cast<GuestU32*>(m.b + a)->v = bswap32(v); }
+RT_ALWAYS_INLINE void wr16_mem(GMem m, u32 a, u32 v) { reinterpret_cast<GuestU16*>(m.b + a)->v = bswap16(u16(v)); }
+RT_ALWAYS_INLINE void wr8_mem(GMem m, u32 a, u32 v) { *reinterpret_cast<u8*>(m.b + a) = u8(v); }
+RT_ALWAYS_INLINE double rdf32_m(GMem m, u32 a) { return double(flt(rd32_m(m, a))); }
+RT_ALWAYS_INLINE float rdf32f_m(GMem m, u32 a) { return flt(rd32_m(m, a)); }
+RT_ALWAYS_INLINE double rdf64_m(GMem m, u32 a) { return dbl(u64(rd32_m(m, a)) << 32 | rd32_m(m, a + 4)); }
+RT_ALWAYS_INLINE void wrf32_m(GMem m, u32 a, double v) { wr32_m(m, a, bits32(float(v))); }
+RT_ALWAYS_INLINE void wrf32f_m(GMem m, u32 a, float v) { wr32_m(m, a, bits32(v)); }
+RT_ALWAYS_INLINE void wrf64_m(GMem m, u32 a, double v) {
+    const u64 b = bits64(v);
+    wr32_m(m, a, u32(b >> 32));
+    wr32_m(m, a + 4, u32(b));
+}
+RT_ALWAYS_INLINE double rdf32_mem(GMem m, u32 a) { return double(flt(rd32_mem(m, a))); }
+RT_ALWAYS_INLINE float rdf32f_mem(GMem m, u32 a) { return flt(rd32_mem(m, a)); }
+RT_ALWAYS_INLINE double rdf64_mem(GMem m, u32 a) { return dbl(u64(rd32_mem(m, a)) << 32 | rd32_mem(m, a + 4)); }
+RT_ALWAYS_INLINE void wrf32_mem(GMem m, u32 a, double v) { wr32_mem(m, a, bits32(float(v))); }
+RT_ALWAYS_INLINE void wrf32f_mem(GMem m, u32 a, float v) { wr32_mem(m, a, bits32(v)); }
+RT_ALWAYS_INLINE void wrf64_mem(GMem m, u32 a, double v) {
+    const u64 b = bits64(v);
+    wr32_mem(m, a, u32(b >> 32));
+    wr32_mem(m, a + 4, u32(b));
+}
+
+// Wave 64: profiler tags and the return addresses of direct calls in the translated code. The play
+// build (SA2B_PLAY_BUILD, its own VPK and modules) drops both. blr is a C++ return, so a callee only
+// needs c.lr when it reads LR as data: the recompiler keeps a plain `c.lr = ...` for those (lrneed
+// in emit.cpp). Otherwise the tags and the saved LR words only feed [top10]/[incl] and crash dumps.
+#if defined(SA2B_PLAY_BUILD)
+#define RT_PROF(t) ((void)0)
+#define RT_LR(c, v) ((void)0)
+#else
+#define RT_PROF(t) (g_profCurFn = (t))
+#define RT_LR(c, v) ((c).lr = (v))
+#endif
+
+RT_ALWAYS_INLINE u32 rd32(u32 a) { return rd32_m(g_mem, a); }
+RT_ALWAYS_INLINE u32 rd16(u32 a) { return rd16_m(g_mem, a); }
+RT_ALWAYS_INLINE u32 rd8(u32 a) { return rd8_m(g_mem, a); }
+RT_ALWAYS_INLINE void wr32(u32 a, u32 v) { wr32_m(g_mem, a, v); }
+RT_ALWAYS_INLINE void wr16(u32 a, u32 v) { wr16_m(g_mem, a, v); }
+RT_ALWAYS_INLINE void wr8(u32 a, u32 v) { wr8_m(g_mem, a, v); }
+RT_ALWAYS_INLINE double rdf32(u32 a) { return rdf32_m(g_mem, a); }
+RT_ALWAYS_INLINE double rdf64(u32 a) { return rdf64_m(g_mem, a); }
+RT_ALWAYS_INLINE void wrf32(u32 a, double v) { wrf32_m(g_mem, a, v); }
+RT_ALWAYS_INLINE void wrf64(u32 a, double v) { wrf64_m(g_mem, a, v); }
 
 struct Ctx;
 using GuestFn = void (*)(Ctx&);
 using HleFn = void (*)(Ctx&);
+// Optional REL-module hook: returns true when handled, false to fall through to translated _orig.
+using RelHookFn = bool (*)(Ctx&);
 RT_API HleFn hleLookup(const char* name);
 RT_API void hleMissing(const char* name, u32 addr, Ctx& c);
 RT_API void service_irq(Ctx& c);
@@ -122,8 +336,12 @@ RT_API double hostFma(double a, double b, double c);
 
 struct Ctx {
     u32 r[32]{};
-    double f[32]{};    // ps0 / the FPR
+    double f[32]{};    // ps0 / the FPR (kept 64-bit so lfd/stfd/fctiw int<->float stays exact)
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+    float ps1[32]{};   // paired-single slot 1 (native 32-bit float on Gekko & Cortex-A9)
+#else
     double ps1[32]{};  // paired-single slot 1
+#endif
     u8 cr[8]{};        // one nibble per field: LT=8 GT=4 EQ=2 SO=1
     u32 lr = 0, ctr = 0;
     u32 ca = 0, so = 0, ov = 0;
@@ -134,20 +352,42 @@ struct Ctx {
     void* thread = nullptr;
 
     // --- condition register ---
-    bool crbit(int n) const { return (cr[n >> 2] >> (3 - (n & 3))) & 1; }
-    void setCrbit(int n, bool v) {
+    RT_ALWAYS_INLINE bool crbit(int n) const { return (cr[n >> 2] >> (3 - (n & 3))) & 1; }
+    RT_ALWAYS_INLINE void setCrbit(int n, bool v) {
         const u8 m = u8(1 << (3 - (n & 3)));
         cr[n >> 2] = v ? u8(cr[n >> 2] | m) : u8(cr[n >> 2] & ~m);
     }
-    void cmps(int f, s32 a, s32 b) { cr[f] = u8((a < b ? 8 : a > b ? 4 : 2) | so); }
-    void cmpu(int f, u32 a, u32 b) { cr[f] = u8((a < b ? 8 : a > b ? 4 : 2) | so); }
-    void rc0(u32 v) { cmps(0, s32(v), 0); }
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+    RT_ALWAYS_INLINE void cmps(int f, s32 a, s32 b) { cr[f] = u8(a < b ? 8 : a > b ? 4 : 2); }
+    RT_ALWAYS_INLINE void cmpu(int f, u32 a, u32 b) { cr[f] = u8(a < b ? 8 : a > b ? 4 : 2); }
+#else
+    RT_ALWAYS_INLINE void cmps(int f, s32 a, s32 b) { cr[f] = u8((a < b ? 8 : a > b ? 4 : 2) | so); }
+    RT_ALWAYS_INLINE void cmpu(int f, u32 a, u32 b) { cr[f] = u8((a < b ? 8 : a > b ? 4 : 2) | so); }
+#endif
+    RT_ALWAYS_INLINE void rc0(u32 v) { cmps(0, s32(v), 0); }
     void rc1() { cr[1] = u8(fpscr >> 28); }
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+    // Wave 59: the Vita build drops the FPSCR[FPCC] copy of each float compare (~50k sites). No
+    // translated code reads FPCC: the only mffs (800E54AC) saves the OS FPU context and the game has
+    // no mcrfs. fpscr keeps every other bit (rounding, exception flags; rc1 reads bits 28-31).
+    RT_ALWAYS_INLINE void fcmp(int f, double a, double b) {
+        cr[f] = (a != a || b != b) ? 1 : a < b ? 8 : a > b ? 4 : 2;
+    }
+    RT_ALWAYS_INLINE void fcmpf(int f, float a, float b) {
+        cr[f] = (a != a || b != b) ? 1 : a < b ? 8 : a > b ? 4 : 2;
+    }
+#else
     void fcmp(int f, double a, double b) {
         const u8 v = (a != a || b != b) ? 1 : a < b ? 8 : a > b ? 4 : 2;
         cr[f] = v;
         fpscr = (fpscr & ~0xF000u) | (u32(v) << 12);
     }
+    RT_ALWAYS_INLINE void fcmpf(int f, float a, float b) {
+        const u8 v = (a != a || b != b) ? 1 : a < b ? 8 : a > b ? 4 : 2;
+        cr[f] = v;
+        fpscr = (fpscr & ~0xF000u) | (u32(v) << 12);
+    }
+#endif
     u32 getCr() const {
         u32 v = 0;
         for (int i = 0; i < 8; i++) v |= u32(cr[i] & 0xF) << (28 - 4 * i);
@@ -166,7 +406,14 @@ struct Ctx {
     }
 
     // --- integer helpers ---
-    static u32 rotl(u32 v, u32 n) { return __builtin_rotateleft32(v, n & 31); }
+    static u32 rotl(u32 v, u32 n) {
+#if defined(__clang__)
+        return __builtin_rotateleft32(v, n & 31);
+#else
+        n &= 31;
+        return n ? ((v << n) | (v >> (32u - n))) : v;
+#endif
+    }
     static u32 cntlzw(u32 v) { return v ? u32(__builtin_clz(v)) : 32u; }
     static u32 divw(u32 a, u32 b) {
         const s32 x = s32(a), y = s32(b);
@@ -211,16 +458,59 @@ struct Ctx {
     static double fres(double v) { return double(1.0f / float(v)); }
     static double frsqrte(double v) { return 1.0 / __builtin_sqrt(v); }
     static double fsel(double a, double c, double b) { return a >= 0.0 ? c : b; }
+    RT_ALWAYS_INLINE static float fres_f(float v) { return 1.0f / v; }
+    RT_ALWAYS_INLINE static float frsqrte_f(float v) { return 1.0f / __builtin_sqrtf(v); }
+    RT_ALWAYS_INLINE static float fsel_f(float a, float c, float b) { return a >= 0.0f ? c : b; }
 
     // Paired-single quantized load/store through GQR[i] (src/runtime/cpu.cpp).
     RT_API void psqLoad(int d, u32 ea, bool w, int i);
     RT_API void psqStore(int s, u32 ea, bool w, int i);
+    RT_ALWAYS_INLINE void psqLoadFast(const u8* m, int d, u32 ea, bool w, int i) {
+        if (((gqr[i] >> 16) & 7u) == 0u) [[likely]] {
+            f[d] = double(rdf32f_m(m, ea));
+            ps1[d] = w ? 1.0f : rdf32f_m(m, ea + 4);
+            return;
+        }
+        psqLoad(d, ea, w, i);
+    }
+    RT_ALWAYS_INLINE void psqStoreFast(u8* m, int s, u32 ea, bool w, int i) {
+        if ((gqr[i] & 7u) == 0u) [[likely]] {
+            wrf32f_m(m, ea, float(f[s]));
+            if (!w) wrf32f_m(m, ea + 4, float(ps1[s]));
+            return;
+        }
+        psqStore(s, ea, w, i);
+    }
+    RT_ALWAYS_INLINE void psqLoadFastF(const u8* m, float& f0, float& f1, int d, u32 ea, bool w, int i) {
+        if (((gqr[i] >> 16) & 7u) == 0u) [[likely]] {
+            f0 = rdf32f_m(m, ea);
+            f1 = w ? 1.0f : rdf32f_m(m, ea + 4);
+            return;
+        }
+        psqLoad(d, ea, w, i);
+        f0 = float(f[d]);
+        f1 = float(ps1[d]);
+    }
+    RT_ALWAYS_INLINE void psqStoreFastF(u8* m, float f0, float f1, int s, u32 ea, bool w, int i) {
+        if ((gqr[i] & 7u) == 0u) [[likely]] {
+            wrf32f_m(m, ea, f0);
+            if (!w) wrf32f_m(m, ea + 4, f1);
+            return;
+        }
+        f[s] = double(f0);
+        ps1[s] = f1;
+        psqStore(s, ea, w, i);
+    }
 
     // --- control ---
-    void enter(u32 addr) {
+    RT_ALWAYS_INLINE void enter(u32 addr) {
+#if !defined(__vita__) && !defined(SA2B_VITA_REL) && !defined(SA2B_VITA_BUILD)
         if (g_traceOn) [[unlikely]] trace_enter(addr, *this);
+#else
+        (void)addr;
+#endif
     }
-    void poll() {
+    RT_ALWAYS_INLINE void poll() {
         if (g_irqPending) [[unlikely]] service_irq(*this);
     }
     RT_API void call(u32 addr);  // indirect call: dispatch table lookup (src/runtime/dispatch.cpp)

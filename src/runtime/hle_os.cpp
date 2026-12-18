@@ -22,15 +22,18 @@ HLE(OSReport) {
 }
 
 // ---- interrupt enable state (MSR[EE] of the running context) ----
+// (Wave 61: sched::aiConcEe() keeps the Core 0 AI handler out of interrupts-off sections.)
 HLE(OSDisableInterrupts) {
     const u32 old = (c.msr & kEE) ? 1 : 0;
     c.msr &= ~kEE;
     c.r[3] = old;
+    sched::aiConcEe();
 }
 HLE(OSEnableInterrupts) {
     const u32 old = (c.msr & kEE) ? 1 : 0;
     c.msr |= kEE;
     c.r[3] = old;
+    sched::aiConcEe();
     c.poll();
 }
 HLE(OSRestoreInterrupts) {
@@ -38,6 +41,7 @@ HLE(OSRestoreInterrupts) {
     if (c.r[3]) c.msr |= kEE;
     else c.msr &= ~kEE;
     c.r[3] = old;
+    sched::aiConcEe();
     if (c.msr & kEE) c.poll();
 }
 
@@ -191,8 +195,14 @@ HLE(OSLink) {
         log("[rel] module %u linked from lr %08X; stack%s\n", id, c.lr, chain.c_str());
     }
 }
+#if defined(__vita__)
+void vitaGxFinishPendingFrame();  // src/vita/vita_gx.cpp
+#endif
 HLE(OSUnlink) {
     const u32 id = rd32(c.r[3]);
+#if defined(__vita__)
+    vitaGxFinishPendingFrame();  // Wave 92
+#endif
     if (id < 256) unregisterRelModule(id);
     callOriginal(c, "OSUnlink");
 }

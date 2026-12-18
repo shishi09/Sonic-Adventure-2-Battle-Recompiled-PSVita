@@ -14,6 +14,8 @@ namespace rt {
 // ---- logging ----
 void log(const char* fmt, ...);
 void vlog(const char* fmt, va_list ap);
+void logSetAsync(bool on);  // Wave 59: Vita only - log() appends in memory, a Core 0 thread writes
+void logFlush();            // async mode: write what is pending now (fatal errors, clean exit)
 
 // ---- memory ----
 bool memInit();
@@ -51,8 +53,16 @@ struct HleReg {
     static void hle_##name(::rt::Ctx& c);                            \
     static ::rt::HleReg hleReg_##name(#name, &hle_##name);           \
     static void hle_##name([[maybe_unused]] ::rt::Ctx& c)
+struct RelHleReg {
+    RelHleReg(const char* name, RelHookFn fn);
+};
+#define REL_HLE(name)                                                \
+    static bool relHle_##name(::rt::Ctx& c);                         \
+    static ::rt::RelHleReg relHleReg_##name(#name, &relHle_##name);  \
+    static bool relHle_##name([[maybe_unused]] ::rt::Ctx& c)
 void resolveHooks();                         // fills g_hooks from the registry
 void callOriginal(Ctx& c, const char* name); // runs the translated body of a hooked function
+GuestFn originalOf(const char* name);       // that body itself: cache it in a static on hot paths
 u32 guestSymbol(const char* name);           // address of a named main.dol function (0 if unknown)
 const char* guestName(u32 addr);             // name of a main.dol function, or nullptr
 // Calls a guest function with up to 8 integer arguments on `c`'s stack/registers; returns r3.
@@ -68,6 +78,7 @@ std::string guestFormat(Ctx& c, u32 fmtAddr, int firstGpr, int firstFpr);
 // the handler checks.
 constexpr u32 kInterruptTable = 0x80003040;
 void raiseInterrupt(u32 id, void (*before)() = nullptr);
+void exiFlushCardNow();
 
 // ---- time ----
 u64 timebase();  // guest time base: 40.5 MHz (bus clock / 4) since boot

@@ -12,6 +12,14 @@
 
 #include <deque>
 #include <mutex>
+#if defined(__vita__)
+#include <atomic>
+#include <condition_variable>
+#include <chrono>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#include <pthread.h>
+#endif
 
 namespace rt {
 
@@ -36,7 +44,11 @@ std::recursive_mutex s_lock;  // interrupt handlers may read the mailbox while i
 std::deque<u32> s_toCpu;
 enum class Mode { Rom, Ucode } s_mode = Mode::Rom;
 u32 s_romParam = 0;
+#if defined(__vita__)
+std::atomic<u32> s_cpuHi{0};  // high half of the mail being sent
+#else
 u32 s_cpuHi = 0;  // high half of the mail being sent
+#endif
 u32 s_cmdlistSize = 0;
 bool s_nextIsCmdlist = false;
 bool s_greeted = false;  // boot ROM sent 0x8071FEED since the last reset
@@ -49,6 +61,109 @@ void push(u32 mail, bool interrupt) {
     s_toCpu.push_back(mail);
     if (interrupt) raiseDspInterrupt();
 }
+
+#if defined(__vita__)
+// On PS Vita, offload AX DSP mixing (command lists) onto Core 0 so Core 1 never stalls waiting on audio synthesis.
+std::mutex s_axMu;
+std::condition_variable s_axCv;
+std::deque<std::pair<u32, u32>> s_axQueue;
+bool s_axBusy = false;
+bool s_axStarted = false;
+std::atomic<u64> s_mixCount{0}, s_mixUsSum{0};
+std::atomic<u32> s_mixUsMax{0};
+std::atomic<u32> s_mixQueued{0}, s_mixDone{0};  // Wave 62b: command lists sent / mixed
+
+void* dspWorkerThread(void*) {
+    sceKernelChangeThreadCpuAffinityMask(0, 0x10000);  // Core 0
+    sceKernelChangeThreadPriority(0, 67);
+    for (;;) {
+        u32 addr = 0, size = 0;
+        {
+            std::unique_lock<std::mutex> lk(s_axMu);
+            s_axCv.wait(lk, [] { return !s_axQueue.empty(); });
+            addr = s_axQueue.front().first;
+            size = s_axQueue.front().second;
+            s_axQueue.pop_front();
+            s_axBusy = true;
+        }
+        const u64 t0 = sceKernelGetProcessTimeWide();
+        axCommandList(addr, size);
+        const u32 us = u32(sceKernelGetProcessTimeWide() - t0);
+        s_mixCount.fetch_add(1, std::memory_order_relaxed);
+        s_mixUsSum.fetch_add(us, std::memory_order_relaxed);
+        if (us > s_mixUsMax.load(std::memory_order_relaxed)) s_mixUsMax.store(us, std::memory_order_relaxed);
+        // Wave 62b: the AI thread polls this counter (dspWaitMixed). The condition variable below is
+        // left exactly as in Wave 61: a timed wait on it from the AI thread (62) lost the worker's
+        // wake-up for good after its first timeout (pthread on Vita), and the sound stopped.
+        s_mixDone.fetch_add(1, std::memory_order_release);
+        {
+            std::lock_guard<std::recursive_mutex> g(s_lock);
+            push(DSP_YIELD, true);
+        }
+        {
+            std::lock_guard<std::mutex> lk(s_axMu);
+            s_axBusy = false;
+        }
+        s_axCv.notify_all();
+    }
+    return nullptr;
+}
+
+void enqueueAxJob(u32 addr, u32 size) {
+    std::lock_guard<std::mutex> lk(s_axMu);
+    if (!s_axStarted) {
+        s_axStarted = true;
+        pthread_t pt;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_create(&pt, &attr, dspWorkerThread, nullptr);
+        pthread_attr_destroy(&attr);
+    }
+    s_axQueue.emplace_back(addr, size);
+    s_mixQueued.fetch_add(1, std::memory_order_release);
+    s_axCv.notify_one();
+}
+
+void waitDspIdle() {
+    std::unique_lock<std::mutex> lk(s_axMu);
+    s_axCv.wait(lk, [] { return s_axQueue.empty() && !s_axBusy; });
+}
+#endif
+}  // namespace
+
+#if defined(__vita__)
+// Wave 62 (audio_dsp_sync): the AX frame callback sends the DSP the command list that mixes buffer
+// B and, in the same interrupt, points the AI DMA at B. On the console the AI only starts B at the
+// next 5 ms boundary, long after the DSP is done. The AI thread here sends the block right after
+// the swap, while the Core 0 worker may still be mixing it: depending on who wins, the Vita got the
+// new mix or the one from 10 ms before, and every switch between the two was a click. Returns the
+// microseconds waited (0 = mix already done), or -1 if it was still running after maxUs.
+int dspWaitMixed(u32 maxUs) {
+    // Wave 62b: polls two counters with short sleeps (no condition variable, see the worker). The
+    // sleeps also leave Core 0 to the worker, which has a lower priority than the AI thread.
+    const u32 target = s_mixQueued.load(std::memory_order_acquire);
+    if (s32(s_mixDone.load(std::memory_order_acquire) - target) >= 0) return 0;
+    const u64 t0 = sceKernelGetProcessTimeWide();
+    for (;;) {
+        sceKernelDelayThread(50);
+        const u64 waited = sceKernelGetProcessTimeWide() - t0;
+        if (s32(s_mixDone.load(std::memory_order_acquire) - target) >= 0) return waited > 0 ? int(waited) : 1;
+        if (waited >= maxUs) return -1;
+    }
+}
+bool dspMixInFlight() {
+    return s_mixDone.load(std::memory_order_acquire) != s_mixQueued.load(std::memory_order_acquire);
+}
+void dspTakeMixStats(u64& count, u64& usSum, u32& usMax) {
+    count = s_mixCount.exchange(0, std::memory_order_relaxed);
+    usSum = s_mixUsSum.exchange(0, std::memory_order_relaxed);
+    usMax = s_mixUsMax.exchange(0, std::memory_order_relaxed);
+}
+#endif
+
+namespace {
 
 void romMail(u32 mail) {
     if (!s_romParam) {
@@ -67,8 +182,12 @@ void romMail(u32 mail) {
 void ucodeMail(u32 mail) {
     if (s_nextIsCmdlist) {
         s_nextIsCmdlist = false;
+#if defined(__vita__)
+        enqueueAxJob(mail, s_cmdlistSize);
+#else
         axCommandList(mail, s_cmdlistSize);
         push(DSP_YIELD, true);
+#endif
         return;
     }
     if ((mail & 0xFFFF0000) == 0xBABE0000) {
@@ -110,16 +229,33 @@ u32 dspRead16(u32 off) {
 }
 
 void dspWrite16(u32 off, u32 v) {
+#if defined(__vita__)
+    if (off == 0x500Au && (v & 1u)) {
+        waitDspIdle();
+    } else if (off == 0x5002u) {
+        const u32 peekMail = (s_cpuHi.load(std::memory_order_relaxed) << 16) | (v & 0xFFFFu);
+        if (peekMail == MAIL_RESET || peekMail == MAIL_NEW_UCODE) waitDspIdle();
+    }
+#endif
     std::lock_guard g(s_lock);
     switch (off) {
     case 0x5000:
+#if defined(__vita__)
+        s_cpuHi.store(v & 0xFFFF, std::memory_order_relaxed);
+#else
         s_cpuHi = v & 0xFFFF;
+#endif
         mmioSet16(0x5000, v | 0x8000);
         return;
     case 0x5002: {
-        const u32 mail = s_cpuHi << 16 | (v & 0xFFFF);
+#if defined(__vita__)
+        const u32 hi = s_cpuHi.load(std::memory_order_relaxed);
+#else
+        const u32 hi = s_cpuHi;
+#endif
+        const u32 mail = hi << 16 | (v & 0xFFFF);
         mmioSet16(0x5002, v);
-        mmioSet16(0x5000, s_cpuHi & 0x7FFF);
+        mmioSet16(0x5000, hi & 0x7FFF);
         if (s_mode == Mode::Rom) romMail(mail);
         else ucodeMail(mail);
         return;

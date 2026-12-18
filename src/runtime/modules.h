@@ -24,6 +24,12 @@ struct HookEntry {
     GuestFn orig;  // the translated body
 };
 
+struct RelHookEntry {
+    const char* name;
+    u32 modId;
+    u32 addr;  // section-relative (section << 24) | offset
+};
+
 struct RelModuleCode {
     u32 id;
     const char* file;
@@ -59,6 +65,9 @@ struct GameModule {
     volatile u32* irqPending;
     bool* traceOn;
     u32 (*relBase)[32];
+    const RelHookEntry* relHookTable;
+    u32 relHookCount;
+    RelHookFn* relHooks;
 };
 
 #if defined(SA2B_GAME_DLL)
@@ -69,6 +78,9 @@ extern const u32 kDolNameCount;
 extern const HookEntry kHookTable[];
 extern const u32 kHookCount;
 extern HleFn g_hooks[];
+extern const RelHookEntry kRelHookTable[];
+extern const u32 kRelHookCount;
+extern RelHookFn g_relHooks[];
 extern const RelModuleCode kRelModules[];
 extern const u32 kRelModuleCount;
 extern const u32 kFnSlotCount;
@@ -86,6 +98,9 @@ extern const GameModule* g_game;
 #define kHookTable (::rt::g_game->hookTable)
 #define kHookCount (::rt::g_game->hookCount)
 #define g_hooks (::rt::g_game->hooks)
+#define kRelHookTable (::rt::g_game->relHookTable)
+#define kRelHookCount (::rt::g_game->relHookCount)
+#define g_relHooks (::rt::g_game->relHooks)
 #define kRelModules (::rt::g_game->relModules)
 #define kRelModuleCount (::rt::g_game->relModuleCount)
 #define kFnSlotCount (::rt::g_game->fnSlotCount)

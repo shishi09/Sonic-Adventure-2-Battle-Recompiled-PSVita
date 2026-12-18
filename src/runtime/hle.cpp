@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace rt {
@@ -13,6 +14,10 @@ namespace rt {
 namespace {
 std::unordered_map<std::string, HleFn>& registry() {
     static std::unordered_map<std::string, HleFn> r;
+    return r;
+}
+std::unordered_map<std::string, RelHookFn>& relRegistry() {
+    static std::unordered_map<std::string, RelHookFn> r;
     return r;
 }
 std::unordered_map<std::string, u32>& symbols() {
@@ -27,10 +32,16 @@ std::unordered_map<std::string, u32>& symbols() {
 }  // namespace
 
 HleReg::HleReg(const char* name, HleFn fn) { registry()[name] = fn; }
+RelHleReg::RelHleReg(const char* name, RelHookFn fn) { relRegistry()[name] = fn; }
 
 HleFn hleLookup(const char* name) {
     auto it = registry().find(name);
     return it == registry().end() ? nullptr : it->second;
+}
+
+static RelHookFn relHleLookup(const char* name) {
+    auto it = relRegistry().find(name);
+    return it == relRegistry().end() ? nullptr : it->second;
 }
 
 void hleMissing(const char* name, u32 addr, Ctx& c) { fatal("no host implementation of %s (%08X), lr=%08X", name, addr, c.lr); }
@@ -46,12 +57,41 @@ void resolveHooks() {
     for (auto& [name, fn] : registry())
         if (!symbols().count(name)) log("[hle] warning: %s is registered but not named in this executable\n", name.c_str());
     log("[hle] %u of %u named functions replaced by host code\n", n, kHookCount);
+
+    u32 rn = 0;
+    for (u32 i = 0; i < kRelHookCount; i++) {
+        if (!kRelHookTable[i].name) continue;
+        g_relHooks[i] = relHleLookup(kRelHookTable[i].name);
+        rn += g_relHooks[i] != nullptr;
+    }
+    if (kRelHookCount > 0 || !relRegistry().empty()) {
+        log("[hle] %u of %u named REL functions hooked\n", rn, kRelHookCount);
+    }
+}
+
+// Wave 13: this was a linear strcmp scan of the 602-entry hook table on every call. sa2bGXBegin
+// calls it on each draw with dirty GX state (600-1000 times a drawn frame): 5-8% of Core 1.
+GuestFn originalOf(const char* name) {
+    static const std::unordered_map<std::string_view, GuestFn> s_orig = [] {
+        std::unordered_map<std::string_view, GuestFn> m;
+        m.reserve(kHookCount);
+        for (u32 i = 0; i < kHookCount; i++)
+            if (kHookTable[i].name) m.emplace(kHookTable[i].name, kHookTable[i].orig);  // first one wins
+        return m;
+    }();
+    const auto it = s_orig.find(name);
+    if (it == s_orig.end()) fatal("callOriginal: %s is not a hooked function", name);
+    return it->second;
 }
 
 void callOriginal(Ctx& c, const char* name) {
-    for (u32 i = 0; i < kHookCount; i++)
-        if (kHookTable[i].name && std::strcmp(kHookTable[i].name, name) == 0) return kHookTable[i].orig(c);
-    fatal("callOriginal: %s is not a hooked function", name);
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+    const u32 savedProf = g_profCurFn;
+    originalOf(name)(c);
+    g_profCurFn = savedProf;
+#else
+    originalOf(name)(c);
+#endif
 }
 
 u32 guestSymbol(const char* name) {
@@ -69,7 +109,13 @@ u32 guestCall(Ctx& c, u32 fn, std::initializer_list<u32> args) {
     u32 i = 3;
     for (u32 a : args) c.r[i++] = a;
     const u32 savedLr = c.lr;
+#if defined(__vita__) || defined(SA2B_VITA_REL) || defined(SA2B_VITA_BUILD)
+    const u32 savedProf = g_profCurFn;
     c.call(fn);
+    g_profCurFn = savedProf;
+#else
+    c.call(fn);
+#endif
     c.lr = savedLr;
     return c.r[3];
 }

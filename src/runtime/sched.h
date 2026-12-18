@@ -13,6 +13,7 @@
 #include "runtime/runtime.h"
 
 #include <functional>
+#include <string>
 
 namespace rt::sched {
 
@@ -45,6 +46,8 @@ struct ThreadExit {};
 void adoptBootThread(u32 guest, Ctx& ctx);
 Thread* current();
 bool inInterrupt();
+bool guestCpuIdle();  // no guest thread owns the CPU (profiler, racy)
+const Ctx* runningCtxRacy();  // Wave 47: context of the guest thread owning the CPU, if any (profiler, racy)
 Ctx* currentCtx();  // guest context of the calling host thread (debugging)
 
 // OS thread API (guest addresses).
@@ -62,7 +65,8 @@ void disableScheduler();
 void enableScheduler();
 
 // Interrupts.
-void postIrq(std::function<void(Ctx&)> fn);
+// `cat` tags the source for the Vita profiler: 0 VI, 1 AI, 2 DSP, 3 ARAM, 4 PE, 5 alarm, 6 DVD, 7 other.
+void postIrq(std::function<void(Ctx&)> fn, u8 cat = 7);
 void serviceInterrupts(Ctx& c);
 // Runs `fn` with the guest CPU released (for long host waits); interrupts and other threads go on.
 void withCpuReleased(const std::function<void()>& fn);
@@ -73,5 +77,33 @@ void setAlarm(u32 alarm, u64 when, u64 period, u32 handler);
 void cancelAlarm(u32 alarm);
 
 void debugDump();  // scheduler state for the watchdog
+
+// Wave 61 (config.ini ai_core0): the AI (audio DMA) interrupt runs on Core 0, in the AI thread,
+// while Core 1 draws the stage with interrupts enabled. On the GameCube an interrupt can fire
+// between any two instructions of the display pass, so the game already copes with the handler
+// running "inside" it; what it never sees is the handler running while it has interrupts disabled,
+// while another guest thread runs, or while its logic runs. A lock keeps exactly that: Core 1 holds
+// it everywhere except in the display pass of the thread that started it with MSR[EE] set; it
+// takes it back (waiting for a handler in flight) on OSDisableInterrupts / mtmsr, on any scheduler
+// call, before serving its own interrupts, and at the end of the pass. Off: the old path, exactly.
+extern bool g_aiConcOn;
+// Wave 65: deferMs > 0 = an AI interrupt raised while Core 1 runs logic between two stage display
+// passes waits (on Core 0) up to deferMs for the next pass instead of being handed to Core 1.
+void aiConcInit(int mode, int deferMs = 0);  // boot, before the game starts
+void aiConcDisplayBegin();             // Core 1, stage display pass (sa2bDisplayFrame hooks)
+void aiConcDisplayEnd();
+void aiConcUpdateSlow();               // Core 1, after MSR[EE] changed
+inline void aiConcEe() {
+    if (g_aiConcOn) aiConcUpdateSlow();
+}
+// AI thread: runs interrupt `id` here when the lock is free; false = the caller posts it to Core 1.
+bool aiConcTryRun(u32 id, void (*before)());
+bool aiConcAudioWindowRacy();          // profiler: Core 1 released the lock, no handler in flight
+u32 aiConcLockState();                 // Wave 62 profiler: 0 free (Core 1 drawing), 1 Core 1 side, 2 handler on Core 0
+std::string aiConcTakeStats(double sec);
+#if defined(__vita__)
+// Wave 17: "cpu idle=X ms/s | sleeps: LR<LR2(q.. p..)=ms/count ..." over the last `sec` seconds; resets.
+std::string takeSleepSites(double sec);
+#endif
 
 }  // namespace rt::sched
