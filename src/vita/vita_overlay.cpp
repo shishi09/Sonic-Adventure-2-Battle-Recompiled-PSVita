@@ -2728,7 +2728,8 @@ void vitaOverlayRender() {
     flushOverlayGeometry();
 }
 
-void vitaOverlayDrawStartupError(VitaStartupError error) {
+void vitaOverlayDrawStartupError(VitaStartupError error, int missing, int total) {
+    char countBuf[96];
     const char* title = "";
     const char* l1 = "";
     const char* l2 = "";
@@ -2744,6 +2745,18 @@ void vitaOverlayDrawStartupError(VitaStartupError error) {
         title = tr("GAME DISC IMAGE UNREADABLE", "IMAGE DU JEU ILLISIBLE");
         l1 = tr("Copy the file again (USA disc, plain .iso):", "Recopiez le fichier (disque USA, .iso simple) :");
         l2 = "ux0:data/sa2b/sa2b_usa.iso";
+        break;
+    case VitaStartupError::ModulesMissing:
+        title = tr("GAME MODULES MISSING", "MODULES DU JEU MANQUANTS");
+        std::snprintf(countBuf, sizeof(countBuf),
+                      tr("%d of the %d .suprx files are missing in:", "%d fichiers .suprx sur %d manquent dans :"),
+                      missing, total);
+        l1 = countBuf;
+#if defined(SA2B_PLAY_BUILD)
+        l2 = "ux0:data/sa2b/modules_play/";
+#else
+        l2 = "ux0:data/sa2b/modules/";
+#endif
         break;
     case VitaStartupError::Memory:
         title = tr("NOT ENOUGH MEMORY", "MÉMOIRE INSUFFISANTE");

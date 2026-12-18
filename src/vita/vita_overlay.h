@@ -39,9 +39,10 @@ void vitaOverlayInit(VitaConfig* cfg, int activeFbW, int activeFbH);
 void vitaOverlayRunFirstLaunch(VitaConfig& cfg);
 
 // Wave 93: errors found before the game starts, explained on the red screen.
-enum class VitaStartupError { None, IsoMissing, IsoBad, Memory };
+enum class VitaStartupError { None, IsoMissing, IsoBad, Memory, ModulesMissing };
 // Draws the text over the current back buffer; main() only, before the game threads start.
-void vitaOverlayDrawStartupError(VitaStartupError error);
+// missing / total: Wave 95, for ModulesMissing.
+void vitaOverlayDrawStartupError(VitaStartupError error, int missing = 0, int total = 0);
 
 // Feed live performance metrics for the HUD and menu header badge.
 void vitaOverlaySetStats(const VitaOverlayStats& stats);

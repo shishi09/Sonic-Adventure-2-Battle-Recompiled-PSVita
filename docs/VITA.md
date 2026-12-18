@@ -150,6 +150,7 @@ the game again.
 | Red screen, "GAME DISC IMAGE UNREADABLE" | Copy the image again; it must be a plain `.iso` |
 | Red screen, "NOT ENOUGH MEMORY" | Restart the Vita, then try again |
 | The game closes at once, before any picture | Check that `ur0:data/libshacccg.suprx` is there |
+| Red screen, "GAME MODULES MISSING" | Copy the 94 `.suprx` files of `build/vita_modules_play/suprx/` to `ux0:data/sa2b/modules_play/` |
 | The game stops when a level or a menu loads | Check that the 94 modules are in `ux0:data/sa2b/modules_play/` |
 | A setting causes trouble | Delete `ux0:data/sa2b/config.ini`: the game makes a new one. Saves are not touched |
 

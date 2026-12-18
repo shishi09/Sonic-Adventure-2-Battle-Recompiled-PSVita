@@ -255,13 +255,16 @@ int vitaPowerCallback(int /*notifyId*/, int /*notifyCount*/, int powerInfo, void
 
 // `screen`: text drawn on the red screen (Wave 93). Only for errors found in main(), before the game
 // threads start: vitaFatalHold(msg) can run on any thread and must not touch the overlay's buffers.
+int vitaMissingModules(int* total);  // vita_rel_loader.cpp
+
+static int g_missingModules = 0, g_totalModules = 0;  // Wave 95: for the red screen
 [[noreturn]] static void fatalHold(const char* msg, VitaStartupError screen) {
     log("[vita] FATAL HOLD: %s (press START+SELECT to exit)\n", msg ? msg : "unknown");
     logFlush();
     for (;;) {
         glClearColor(0.35f, 0.02f, 0.02f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        if (screen != VitaStartupError::None) vitaOverlayDrawStartupError(screen);
+        if (screen != VitaStartupError::None) vitaOverlayDrawStartupError(screen, g_missingModules, g_totalModules);
         vglSwapBuffers(GL_FALSE);
         SceCtrlData ctrl{};
         if (sceCtrlPeekBufferPositive(0, &ctrl, 1) >= 0) {
@@ -442,6 +445,12 @@ int main() {
         }
         if (!loadDol(dol, entry)) fatalHold("Bad main.dol inside ISO", VitaStartupError::IsoBad);
     }  // Free ~3.5 MiB DOL buffer immediately before launching the game.
+
+    g_missingModules = vitaMissingModules(&g_totalModules);
+    if (g_missingModules > 0) {
+        log("[vita] %d of %d game modules missing\n", g_missingModules, g_totalModules);
+        fatalHold("Game modules missing", VitaStartupError::ModulesMissing);
+    }
 
     std::vector<u8> header(0x20, 0);
     {

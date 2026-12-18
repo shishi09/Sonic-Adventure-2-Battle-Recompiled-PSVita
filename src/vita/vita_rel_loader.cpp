@@ -28,6 +28,7 @@
 #undef g_relBase
 #undef g_profCurFn
 
+#include <psp2/io/stat.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/threadmgr.h>
 
@@ -185,6 +186,22 @@ void evictIfNeeded() {
     }
 }
 }  // namespace
+
+// Wave 95: how many of the game's code modules are not on the memory card, checked once in main()
+// before the game starts, so a missing copy step shows a clear screen instead of a stop later.
+int vitaMissingModules(int* total) {
+    int missing = 0;
+    for (u32 i = 0; i < kRelModuleCount; i++) {
+        SceIoStat st{};
+        const std::string path = suprxPathFor(kRelModules[i].file);
+        if (sceIoGetstat(path.c_str(), &st) < 0) {
+            if (missing < 3) log("[vita-rel] missing %s\n", path.c_str());
+            missing++;
+        }
+    }
+    if (total) *total = int(kRelModuleCount);
+    return missing;
+}
 
 const GameModule* g_game = nullptr;
 volatile u32* g_irqPendingPtr = &g_irqPending;
