@@ -22,13 +22,24 @@ European and Japanese versions do not work.
 
 "Enable Unsafe Homebrew" is not needed.
 
-**The computer:** these steps were tested on a Mac with Apple Silicon only. You need:
+**The computer:** these steps were tested on a Mac with Apple Silicon. You need:
 
 - Python 3, and Apple's command line tools (`xcode-select --install`);
 - LLVM: `brew install llvm`. With a clang++ in another place, set `VITA_CLANG` to its path;
 - Docker, for example `brew install colima docker`, then `colima start`. Keep the project inside your
   home folder: Colima does not see the others;
 - about 5 GB free, the Docker image included.
+
+**On Linux** (tested on Ubuntu 24.04, in an ARM container only; Windows should work the same way inside
+WSL2, untested):
+
+- Python 3 and Docker (`sudo apt install python3 docker.io`);
+- a recent LLVM (**22** was tested): Ubuntu's own `clang` (18) is too old and stops with
+  `unknown argument: '-fwrapv-pointer'`. Get one from [apt.llvm.org](https://apt.llvm.org), then give
+  its name before the build commands, for example `export VITA_CLANG=clang++-22`;
+- use `clang++-22` (or your version) instead of `clang++` to build the recompiler;
+- on a PC (x86), `--platform linux/amd64` in the Docker command is not needed;
+- `deploy_usb.sh` is for the Mac: copy the files by hand (step 2).
 
 ## 1. Build
 

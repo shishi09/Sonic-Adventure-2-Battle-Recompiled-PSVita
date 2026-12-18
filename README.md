@@ -100,6 +100,41 @@ The PS Vita port is by **shishi09**, built on this project's recompiler and runt
 version, it contains nothing of the game: the code modules and the bubble's pictures are made on
 your computer, from your disc.
 
+![City Escape on a PS Vita](docs/vita_city_escape.png)
+![The truck chase in City Escape](docs/vita_city_escape_truck.png)
+![The F-6t Big Foot boss](docs/vita_boss_f6t.png)
+![The PS Vita settings menu (SELECT + L or R)](docs/vita_settings.png)
+![The controls tab of the settings menu](docs/vita_settings_controls.png)
+
+*Screenshots taken on a PS Vita (the green number is the frame rate).*
+
+**There is no ready-made `.vpk`, and there will not be one.** It would contain the game's code,
+translated, so sharing it would mean sharing SEGA's work. Please do not post or ask for one.
+
+What you need, in short: a PS Vita with HENkaku or h-encore and VitaShell, `libshacccg.suprx`, about
+1.6 GB free, the **USA** disc image (`GSNE8P`), and **a Mac with Apple Silicon or Linux** with Docker
+to build it (about 20 minutes on the Mac). Windows should work inside WSL2, untested.
+
+### Known issues (PS Vita)
+
+- Only the USA version works; the European and Japanese ones do not.
+- The 2-player modes (split screen) are not supported: the port handles one controller only. Kart
+  races for one player work.
+- The build was tested on a Mac with Apple Silicon and on Linux (ARM, in a container); not yet on an
+  x86 PC or on Windows.
+- Without a PSVshell profile the console runs at 444 MHz: Metal Harbor stayed at 28-30 fps, the other
+  heavy levels were only measured at 500 MHz. The **Balanced** preset (720x408) helps if a level slows
+  down.
+- Changing header files (`.h`) needs a clean build: see [Updating](docs/VITA.md#updating).
+
+Report a problem with `ux0:data/sa2b/boot_play.log` and the level's name, in the Issues.
+
+### How it was made
+
+The port was written with AI coding assistants (Anthropic's Claude Code, and Google's Gemini for
+part of it). shishi09 directed the work, tested every change on a real PS Vita, and checked the logs and
+measurements before keeping a fix.
+
 ## Building from source
 
 Windows, Visual Studio 2022 (clang-cl), CMake and Ninja, Python 3.
