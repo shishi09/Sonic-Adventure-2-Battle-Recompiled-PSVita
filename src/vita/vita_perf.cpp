@@ -390,6 +390,11 @@ struct Scene {
     u32 vtxVal;   // 0: vitaGL used the vertex notification itself
     u32 frame;
 };
+#if defined(SA2B_PLAY_BUILD)
+constexpr u32 kGpuPollUs = 1000;  // Wave 97: light for Core 0, times good to about 1 ms
+#else
+constexpr u32 kGpuPollUs = 150;
+#endif
 constexpr u32 kSceneRing = 64;
 constexpr u32 kVtxSlot = 505;  // notification region word (512 of them; vitaGL takes the first ones)
 Scene s_scenes[kSceneRing];
@@ -427,7 +432,7 @@ int gpuThread(SceSize, void*) {
             if (!v && s32(*s_vtxAddr - sc.vtxVal) >= 0) v = t;
             if (s32(*sc.fragAddr - sc.fragVal) >= 0) { f = t; break; }
             if (t - sc.kick > 500000u) { timeout = true; break; }
-            sceKernelDelayThread(150);
+            sceKernelDelayThread(kGpuPollUs);
         }
         if (sc.frame != curFrame) {
             if (curScenes) {
@@ -498,7 +503,7 @@ void vitaPerfInit(int fpuFtz, int chunkNative, int ginjaNative, int lightLoops, 
     if (chunkNative == 2) chunkNative = 1;
     if (ginjaNative == 2) ginjaNative = 1;
     if (lightLoops == 2) lightLoops = 1;
-    perfCounters = gpuTiming = false;
+    perfCounters = false;  // Wave 97: GPU timing stays (gpu_timing), checked less often: see kGpuPollUs
 #endif
     s_ftzMode = fpuFtz;
     log("[ftz] fpu_ftz=%d (%s)\n", fpuFtz,

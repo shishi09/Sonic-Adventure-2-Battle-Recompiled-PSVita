@@ -4,6 +4,7 @@
 // on a dedicated high-priority Vita thread to sceAudioOutOutput().
 #include "runtime/runtime.h"
 #include "runtime/gx.h"
+#include "vita/vita_menu_sfx.h"
 
 #include <psp2/audioout.h>
 #include <psp2/kernel/threadmgr.h>
@@ -57,6 +58,7 @@ bool s_threadStarted = false;
 std::atomic<bool> s_running{false};
 std::atomic<bool> s_active{false};
 std::atomic<bool> s_suspended{false};
+MenuSfxPlayer s_menuSfx;             // Wave 98
 std::atomic<int> s_beep{-1};         // co-op chat chime sample index (-1: none)
 
 u32 s_underruns = 0;
@@ -275,6 +277,7 @@ void* audioThreadFunc(void*) {
             }
         }
 
+        s_menuSfx.mix(dst32, kOutFrames);  // Wave 98: after the ring, heard even when the game sends nothing
         dumpRecord(dst32, kOutFrames);
         s16* outPtr = dst32;
         if (s_use48kFallback) {
@@ -361,6 +364,16 @@ void audioDumpWriteAtExit() {
     }
     log("[audio] audio_dump: wrote %.1f s to ux0:data/sa2b/audio_dump.wav (+ .txt markers)\n", double(n) / kSampleRate);
 }
+
+// Wave 98: before audioInit (the audio thread reads the sounds without a lock).
+void vitaMenuSfxLoad(const char* isoPath) {
+    std::vector<u8> mlt;
+    int ready = 0;
+    if (menusfx::readDiscFile(isoPath, "menu.mlt", mlt, 4u << 20)) ready = s_menuSfx.load(mlt.data(), mlt.size());
+    log("[audio] menu sounds from the disc: %d of %d\n", ready, kMenuSfxCount);
+}
+
+void vitaMenuSfxPlay(MenuSfx id, int volumePct) { s_menuSfx.play(id, volumePct); }
 
 void audioBeep() {
     s_beep.store(0, std::memory_order_relaxed);

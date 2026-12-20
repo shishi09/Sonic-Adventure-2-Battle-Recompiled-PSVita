@@ -69,6 +69,8 @@ extern int g_vitaMipmaps;      // Wave 70 (vita_gx.cpp)
 extern bool g_vitaWide2dFix;  // Wave 70 (vita_gx.cpp)
 extern bool g_vitaTexBurstSpread;      // Wave 78 (vita_gx.cpp)
 extern bool g_vitaMergeOpaque;         // Wave 78 (vita_gx.cpp)
+extern bool g_vitaMergeLit;            // Wave 96 (vita_gx.cpp)
+extern bool g_vitaFastPixels;          // Wave 97 (vita_gx.cpp)
 extern bool g_vitaDrawHelper;          // Wave 91 (vita_gx.cpp)
 extern bool g_vitaDisplayThreadCore0;  // Wave 78 (vita_gx.cpp)
 extern bool g_vitaMainSubProf;     // Wave 58 (vita_hle_fast.cpp)
@@ -95,6 +97,7 @@ bool loadGameModule(bool quiet);
 void gameModuleMemory();
 void hostTimingInit();
 void audioInit(bool enabled, float volume);
+void vitaMenuSfxLoad(const char* isoPath);  // Wave 98 (vita_audio.cpp)
 void audioShutdown();
 u64 viRetraces();
 std::string vitaLoadedModulesSummary();
@@ -336,6 +339,7 @@ int main() {
     } else {
         logSetAsync(cfg.asyncLog);
     }
+    if (cfg.repairedWave96) log("[vita] config.ini: settings shifted by the Wave 96 menu put back in place\n");
     log("[vita] async_log=%d, boot_bench=%d\n", int(cfg.asyncLog), int(run.bootBench));
     // Wave 61: AI interrupt on Core 0 during the display pass (sched.h).
     rt::sched::aiConcInit(cfg.aiCore0, cfg.aiDeferMs);
@@ -347,9 +351,11 @@ int main() {
     g_vitaTexBurstSpread = cfg.texBurstSpread != 0;          // Wave 78
     g_vitaDrawHelper = cfg.drawHelper != 0;                  // Wave 91
     g_vitaMergeOpaque = cfg.mergeOpaque != 0;                // Wave 78
+    g_vitaMergeLit = cfg.mergeLit != 0;                      // Wave 96
+    g_vitaFastPixels = cfg.fastPixels != 0;                  // Wave 97
     g_vitaDisplayThreadCore0 = cfg.displayThreadCore0 != 0;  // Wave 78
-    log("[vita] tex_burst_spread=%d merge_opaque=%d display_thread_core0=%d\n",
-        int(g_vitaTexBurstSpread), int(g_vitaMergeOpaque), int(g_vitaDisplayThreadCore0));
+    log("[vita] tex_burst_spread=%d merge_opaque=%d merge_lit=%d display_thread_core0=%d\n",
+        int(g_vitaTexBurstSpread), int(g_vitaMergeOpaque), int(g_vitaMergeLit), int(g_vitaDisplayThreadCore0));
 
     if (!vitaGxInit(cfg.renderWidth, cfg.renderHeight, cfg.fastLighting, cfg.tex16Bit,
                     cfg.useCgShaders, cfg.gpuFrameskip)) {
@@ -358,6 +364,10 @@ int main() {
     }
     vitaPerfInit(cfg.fpuFtz, cfg.chunkNative, cfg.ginjaNative, cfg.lightLoops, cfg.perfCounters != 0, cfg.gpuTiming != 0);  // Wave 72 (after vitaGL: needs sceGxm)
     vitaOverlayInit(&cfg, cfg.renderWidth, cfg.renderHeight);
+
+    const std::string isoPath = "ux0:data/sa2b/sa2b_usa.iso";
+    vitaMenuSfxLoad(isoPath.c_str());  // Wave 98: before the welcome screen, which plays them too
+    audioInit(cfg.audioEnabled, cfg.volume);
 
     // Wave 85: First-launch welcome screen (Modern PS Vita vs Classic GameCube + auto Vita language).
     if (!cfg.firstRunDone && run.inputReplay == 0) {
@@ -429,11 +439,9 @@ int main() {
     log("[vita] vitaGxInit OK, loading main.dol from ISO...\n");
 
     loadGameModule(true);
-    audioInit(cfg.audioEnabled, cfg.volume);
     if (!memInit()) fatalHold("memInit failed (out of RAM)", VitaStartupError::Memory);
     gameModuleMemory();
 
-    const std::string isoPath = "ux0:data/sa2b/sa2b_usa.iso";
     u32 entry = 0;
     {
         std::vector<u8> dol;
@@ -623,6 +631,7 @@ int main() {
                 if (const std::string gpuLine = vitaPerfTakeGpu(gpuMs); !gpuLine.empty()) {
                     log("[gpu] %s\n", gpuLine.c_str());
                 }
+                if (const std::string fill = vitaGxTakeFill(); !fill.empty()) log("[fill] %s\n", fill.c_str());  // Wave 97
                 liveStats.gpuMs = float(gpuMs);
                 // Game speed: SA2B advances its logic once per game frame and assumes 59.94 of them a
                 // second, so gx/59.94 is how fast the game really runs (100% = no slow motion).

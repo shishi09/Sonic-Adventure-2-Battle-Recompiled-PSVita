@@ -51,6 +51,7 @@ bool vitaGxInit(int fbWidth = 720, int fbHeight = 408, bool fastLighting = true,
 bool vitaGxRenderFrame(bool widescreen);
 // Wave 69: newlib heap and vitaGL pool free space, for the [mem] log line (render thread only).
 std::string vitaGxMemSummary();
+std::string vitaGxTakeFill();  // Wave 97: "" when no frame was looked at
 
 // A/B switch for FastStripCache and same-generation batch merging (config.ini fast_state_reuse).
 void vitaGxSetFastStateReuse(bool on);

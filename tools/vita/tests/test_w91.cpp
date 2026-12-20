@@ -172,6 +172,63 @@ u64 hashFrame(const PreparedFrame& f) {
     return g_h;
 }
 
+#ifdef SA2B_WAVE96_GX
+// Wave 96: what the GPU would draw, triangle by triangle, after the vertex shaders (kCgVertFlatSrc /
+// kCgVertLitSrc, in eye space). compare_w96.py checks the same frames drawn with merge_lit = 0 and 1.
+void dumpPicture(const PreparedFrame& f, FILE* out) {
+    struct Rec { u32 seg, tex, flags; float v[3][9]; };
+    u32 seg = 0, n = 0;
+    std::vector<Rec> recs;
+    for (const FrameCmd& c : f.cmds) {
+        if (c.type != FrameCmd::Draw) continue;
+        const GlPipelineState& t = c.state;
+        const bool opaque = isOpaque3DState(t);
+        auto vert = [&](u32 i, float* o) {
+            const BatchVertex& v = f.verts.data()[c.firstVert + i];
+            const float* m = t.mv;
+            if (t.hasMv) for (int r = 0; r < 3; r++) o[r] = m[r] * v.x + m[4 + r] * v.y + m[8 + r] * v.z + m[12 + r];
+            else { o[0] = v.x; o[1] = v.y; o[2] = v.z; }
+            o[3] = v.u * t.uvScaleS; o[4] = v.v * t.uvScaleT;
+            const u8 rgba[4] = {v.r, v.g, v.b, v.a};
+            auto sat = [](float x) { return std::clamp(x, 0.f, 1.f); };
+            if (!t.gpuLit) {
+                for (int k = 0; k < 4; k++) o[5 + k] = sat(float(rgba[k]) / 255.f * t.colScale[k] + t.colBias[k]);
+                return;
+            }
+            float nr[3] = {float(s8(v.r)) / 127.f, float(s8(v.g)) / 127.f, float(s8(v.b)) / 127.f};
+            const float n2 = nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2];
+            if (n2 > 1e-6f) for (float& x : nr) x /= std::sqrt(n2);
+            else { nr[0] = nr[1] = 0.f; nr[2] = 1.f; }
+            float d[2];
+            for (int l = 0; l < 2; l++) {
+                d[l] = nr[0] * t.lightDir[l][0] + nr[1] * t.lightDir[l][1] + nr[2] * t.lightDir[l][2];
+                if (t.diffFn == 0u) d[l] = 1.f;
+                else if (t.diffFn == 2u) d[l] = std::max(0.f, d[l]);
+            }
+            for (int k = 0; k < 3; k++)
+                o[5 + k] = sat(sat(t.ambRgb[k] + t.lightCol[0][k] * d[0] + t.lightCol[1][k] * d[1]) * t.matCol[k] * t.tevMul[k] + t.tevAdd[k]);
+            o[8] = sat(t.matCol[3]);
+        };
+        std::vector<u32> tri;
+        auto idx = [&](u32 k) { return c.indexCount ? u32(f.indices.data()[c.firstIndex + k]) : k; };
+        const u32 cnt = c.indexCount ? c.indexCount : c.vertCount;
+        if (c.mode != GL_TRIANGLES) std::abort();
+        for (u32 k = 0; k + 2 < cnt; k += 3) {
+            Rec r{};
+            r.seg = seg; r.tex = t.textured ? u32(t.texId) : 0u;
+            r.flags = u32(opaque) | (u32(t.blendEnable) << 1) | (u32(t.alphaTestEnable) << 2) | (u32(t.depthMask) << 3) |
+                      (u32(t.cullEnable) << 4) | (u32(t.cullFace & 0xFu) << 5);
+            for (int q = 0; q < 3; q++) vert(idx(k + q), r.v[q]);
+            recs.push_back(r);
+            n++;
+            if (!opaque) seg++;
+        }
+    }
+    std::fwrite(&n, 4, 1, out);
+    std::fwrite(recs.data(), sizeof(Rec), recs.size(), out);
+}
+#endif
+
 void frame(PreparedFrame& f) {
     f.reset();
     s_curPrep = &f;
@@ -230,6 +287,9 @@ int run(int frames, int seed, int mode) {
     g_mem = static_cast<u8*>(std::calloc(1, kHostMemSize + 0x10000));
     for (u32 i = kMaxTexCacheEntries; i >= 1u; i--) s_freeTexSlots.push_back(u16(i));
     s_tex16Bit = true; s_cgReady = true; s_fastLighting = true;
+#ifdef SA2B_WAVE96_GX
+    if (const char* e = std::getenv("W96_LIT")) g_vitaMergeLit = *e != '0';
+#endif
     for (u32 i = 0; i < 6u * 0x1000u; i++) g_mem[kTexAddr + i] = u8(rng());
     for (u32 i = 0; i < kLists; i++) writeList(i);
 #ifdef SA2B_WAVE91_GX
@@ -265,6 +325,10 @@ int run(int frames, int seed, int mode) {
         PreparedFrame& f = rnd(2) ? *keep : *fresh;
         frame(f);
         std::printf("%d %016llx\n", i, (unsigned long long)hashFrame(f));
+#ifdef SA2B_WAVE96_GX
+        static FILE* const pic = std::getenv("W96_PIC") ? std::fopen(std::getenv("W96_PIC"), "wb") : nullptr;
+        if (pic) { dumpPicture(f, pic); std::fflush(pic); }
+#endif
         verts += f.verts.size(); draws += f.drawCount; miss += f.dlMisses;
     }
     std::fprintf(stderr, "mode %d: %d frames, %.0f vertices, %.0f draws, %.1f cache misses a frame", mode, frames,

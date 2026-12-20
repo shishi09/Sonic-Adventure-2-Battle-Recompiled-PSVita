@@ -18,13 +18,27 @@ DOL_FLAGS="-std=gnu++20 -mthumb -mcpu=cortex-a9 -mtune=cortex-a9 -mfpu=neon -mfl
 
 mkdir -p $OBJ/rt $OBJ/vita $OBJ/dol $VPKDIR/sce_sys
 
+# An object older than one of its headers must be rebuilt: in Wave 96 the menu kept the old layout of
+# VitaConfig and saved shifted settings. No header list = built before Wave 98 = rebuilt once.
+up_to_date() {
+    local src="$1" obj="$2" dep="$3" h
+    [ -f "$obj" ] && [ "$obj" -nt "$src" ] || return 1
+    [ -n "$dep" ] || return 0
+    [ -f "$dep" ] || return 1
+    for h in $(sed -e 's/^[^ ]*: *//' -e 's/\\$//' "$dep"); do
+        [ -f "$h" ] && [ ! "$h" -nt "$obj" ] || return 1
+    done
+}
+
 compile_with_retry() {
     local flags="$1"
     local src="$2"
     local obj="$3"
-    if [ -f "$obj" ] && [ "$obj" -nt "$src" ]; then
+    local dep="${4:-}"  # Wave 98: list of the headers the object was built from (runtime and Vita files)
+    if up_to_date "$src" "$obj" "$dep"; then
         return 0
     fi
+    [ -z "$dep" ] || flags="$flags -MMD -MF $dep"
     for attempt in 1 2 3 4 5; do
         echo "[CC] $src -> $obj (try $attempt)"
         rc=0
@@ -53,6 +67,21 @@ if [ "$SA2B_BUILTIN_OC" = "1" ]; then
     OC_PACK=(-a build/vita_oc/sa2b_oc.skprx=sa2b_oc.skprx -a build/vita_oc/sa2b_oc_user.suprx=sa2b_oc_user.suprx)
     FSELF_SAFE=()
 fi
+
+# Wave 98: runtime and Vita files compiled JOBS at a time (3: the big ones need about 1 GB each).
+JOBS=${JOBS:-3}
+PIDS=()
+compile_bg() {
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n 2>/dev/null || sleep 0.1; done  # bash 3.2 (macOS) has no wait -n
+    compile_with_retry "$@" &
+    PIDS+=("$!")
+}
+compile_wait() {
+    local p failed=0
+    for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" || failed=1; done
+    PIDS=()
+    [ "$failed" = 0 ] || { echo "[ERR] compilation failed, see above" >&2; exit 1; }
+}
 
 # 1. Core portable runtime files
 RT_SRCS=(
@@ -90,9 +119,9 @@ for s in "${RT_SRCS[@]}"; do
     base="$(basename "$s" .cpp)"
     obj="$OBJ/rt/${base}.o"
     if [ "$base" = "ax" ] || [ "$base" = "cpu" ]; then
-        compile_with_retry "$FAST_FLAGS" "$s" "$obj"
+        compile_bg "$FAST_FLAGS" "$s" "$obj" "${obj%.o}.d"
     else
-        compile_with_retry "$RT_FLAGS" "$s" "$obj"
+        compile_bg "$RT_FLAGS" "$s" "$obj" "${obj%.o}.d"
     fi
     OBJS+=("$obj")
 done
@@ -101,12 +130,13 @@ for s in "${VITA_SRCS[@]}"; do
     base="$(basename "$s" .cpp)"
     obj="$OBJ/vita/${base}.o"
     if [ "$base" = "vita_gx" ] || [ "$base" = "vita_audio" ] || [ "$base" = "vita_hle_fast" ] || [ "$base" = "vita_mpeg_fast" ]; then
-        compile_with_retry "$FAST_FLAGS" "$s" "$obj"
+        compile_bg "$FAST_FLAGS" "$s" "$obj" "${obj%.o}.d"
     else
-        compile_with_retry "$RT_FLAGS" "$s" "$obj"
+        compile_bg "$RT_FLAGS" "$s" "$obj" "${obj%.o}.d"
     fi
     OBJS+=("$obj")
 done
+compile_wait
 
 # 2. main.dol chunks (24 files) + tables
 for i in $(seq -w 0 23); do

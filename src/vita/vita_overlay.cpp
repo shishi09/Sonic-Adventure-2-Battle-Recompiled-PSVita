@@ -7,6 +7,7 @@
 #include "vita/vita_controls.h"
 #include "vita/vita_event_test.h"
 #include "vita/vita_gx.h"
+#include "vita/vita_menu_sfx.h"
 
 #include <vitaGL.h>
 #include <psp2/kernel/processmgr.h>
@@ -29,6 +30,7 @@ void setFastDiscConfig(bool on);
 void audioSetVolume(bool enabled, float volume);
 void vitaMixSetLevels(int musicPct, int voicePct, int sfxPct, int duckDb);  // Wave 67 (vita_hle_fast.cpp)
 bool vitaSetCpuClock(int cfgMhz);  // Wave 68 (vita_oc.cpp)
+void vitaMenuSfxPlay(MenuSfx id, int volumePct);  // Wave 98 (vita_audio.cpp)
 
 std::atomic<bool> g_vitaInputBlocked{false};
 std::atomic<bool> g_vitaOverlayPauseReq{false};
@@ -226,6 +228,17 @@ static inline bool isFr() {
 
 static inline const char* tr(const char* en, const char* fr) {
     return isFr() ? fr : en;
+}
+
+// Wave 98: the game's menu sounds, at the "sound effects" level of the Audio tab.
+static inline void sfx(MenuSfx id) {
+    if (s_cfg) vitaMenuSfxPlay(id, s_cfg->sfxVolume);
+}
+
+// A slider already at its end: the game has its own sound for that.
+static float sliderValue(const VitaConfig& c) {
+    return c.drawDistanceScale + (c.audioEnabled ? c.volume : 0.f) +
+           float(c.musicVolume + c.voiceVolume + c.sfxVolume + c.stickDeadzonePct);
 }
 
 static inline bool checkRestartPending(const VitaConfig& c) {
@@ -2568,11 +2581,14 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
         s_guideOpen = false;
         s_exitConfirmUntilUs = 0;
         if (s_open) {
+            // In a level, the game is paused at the same time and plays its own pause sound.
+            if (!unpackVitaPromptAtom(g_vitaPromptAtom.load(std::memory_order_relaxed)).inActiveStage) sfx(MenuSfx::Confirm);
             s_animSelInit = false;
             s_stats.cpuMhz = scePowerGetArmClockFrequency();
             g_vitaInputBlocked.store(true, std::memory_order_relaxed);
             g_vitaOverlayPauseReq.store(true, std::memory_order_release);
         } else {
+            sfx(MenuSfx::Cancel);
             g_vitaOverlayPauseReq.store(false, std::memory_order_relaxed);
             if (s_dirty && s_cfg) {
                 if (saveVitaConfig(*s_cfg)) {
@@ -2610,13 +2626,16 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
     if (s_guideOpen) {
         if (pressed & (SCE_CTRL_CIRCLE | SCE_CTRL_CROSS)) {
             s_guideOpen = false;
+            sfx(MenuSfx::Cancel);
             return false;
         }
         if ((btns & SCE_CTRL_SELECT) == 0u) {
             if (pressed & (SCE_CTRL_LTRIGGER | SCE_CTRL_LEFT)) {
                 s_guideChar = (s_guideChar + 2) % 3;
+                sfx(MenuSfx::Move);
             } else if (pressed & (SCE_CTRL_RTRIGGER | SCE_CTRL_RIGHT)) {
                 s_guideChar = (s_guideChar + 1) % 3;
+                sfx(MenuSfx::Move);
             }
         }
         return false;
@@ -2625,6 +2644,7 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
     // Close menu with Circle
     if (pressed & SCE_CTRL_CIRCLE) {
         s_open = false;
+        sfx(MenuSfx::Cancel);
         s_exitConfirmUntilUs = 0;
         g_vitaOverlayPauseReq.store(false, std::memory_order_relaxed);
         if (s_dirty && s_cfg) {
@@ -2646,10 +2666,12 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
     if ((btns & SCE_CTRL_SELECT) == 0u) {
         if (pressed & SCE_CTRL_LTRIGGER) {
             s_tab = (s_tab + kTabCount - 1) % kTabCount;
+            sfx(MenuSfx::Move);
             s_animSelInit = false;
             s_exitConfirmUntilUs = 0;
         } else if (pressed & SCE_CTRL_RTRIGGER) {
             s_tab = (s_tab + 1) % kTabCount;
+            sfx(MenuSfx::Move);
             s_animSelInit = false;
             s_exitConfirmUntilUs = 0;
         }
@@ -2663,6 +2685,7 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
     if ((btns & SCE_CTRL_RIGHT) || ctrl.lx > 192) navHeld |= SCE_CTRL_RIGHT;
 
     u32 navFire = 0;
+    bool repeat = false;
     if (navHeld == 0u) {
         s_repDir = 0u;
     } else if (navHeld != s_repDir) {
@@ -2671,6 +2694,7 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
         s_repNextUs = nowUs + 270000ull;  // 270 ms initial repeat delay
     } else if (nowUs >= s_repNextUs) {
         navFire = navHeld;
+        repeat = true;
         s_repNextUs = nowUs + 85000ull;   // 85 ms fast repeat
     }
 
@@ -2680,9 +2704,11 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
 
     if (navFire & SCE_CTRL_UP) {
         sel = (sel + itemCount - 1) % itemCount;
+        sfx(MenuSfx::Move);
         s_exitConfirmUntilUs = 0;
     } else if (navFire & SCE_CTRL_DOWN) {
         sel = (sel + 1) % itemCount;
+        sfx(MenuSfx::Move);
         s_exitConfirmUntilUs = 0;
     }
 
@@ -2693,7 +2719,16 @@ bool vitaOverlayUpdate(const SceCtrlData& ctrl, SceUInt64 nowUs) {
     const bool activated = (pressed & SCE_CTRL_CROSS) != 0u;
     bool wantExit = false;
     if (dir != 0 || activated) {
-        handleItemChange(items[sel], dir, activated, nowUs, wantExit);
+        const bool slider = items[sel].kind == ItemKind::Slider;
+        const float before = sliderValue(*s_cfg);
+        const bool changed = handleItemChange(items[sel], dir, activated, nowUs, wantExit);
+        if (slider && before == sliderValue(*s_cfg)) {
+            if (!repeat) sfx(MenuSfx::Deny);  // once, not at every repeat while the button is held
+        } else if (activated) {
+            sfx(MenuSfx::Confirm);
+        } else if (changed) {
+            sfx(MenuSfx::Move);
+        }
     }
     return wantExit;
 }
@@ -2810,6 +2845,9 @@ void vitaOverlayRunFirstLaunch(VitaConfig& cfg) {
         else if (goRight) selCard = 1;
         else if (newly & (SCE_CTRL_CROSS | SCE_CTRL_START)) confirmed = true;
         if (selCard != before) labelA = 0.0f;
+        if (confirmed) sfx(MenuSfx::Confirm);
+        else if (selCard != before) sfx(MenuSfx::Move);
+        else if (goLeft || goRight) sfx(MenuSfx::Deny);
 
         const SceUInt64 nowUs = sceKernelGetProcessTimeWide();
         const float dt = std::min(0.1f, float(nowUs - lastUs) * 1e-6f);

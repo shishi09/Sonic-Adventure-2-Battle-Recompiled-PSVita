@@ -66,6 +66,8 @@ struct VitaConfig {
     int wide2dFix = 1;           // Wave 70: widescreen, screen-space windows drawn through the 3D camera stretched like the 2D HUD
     int texBurstSpread = 1;      // Wave 78: spread mid-game texture upload bursts across frames (0 = all in 1 frame, 1 = 256 KB/frame + 16x16 proxy)
     int mergeOpaque = 1;         // Wave 78: coalesce 3D opaque draws sharing the same pipeline & sampler state across an opaque pass (Weapons Bed)
+    int mergeLit = 1;            // Wave 96: light of cached meshes computed with their copy, so that lit draws merge too (Iron Gate)
+    int fastPixels = 1;          // Wave 97: short pixel shaders for the usual draws (steam, mist, particles)
     int displayThreadCore0 = 0;  // Wave 78: 0 = log sceGxm display queue thread's core only, 1 = move it to Core 0
     int objectDrawDistance = 0;    // Wave 57: small objects beyond this camera distance are not drawn (0 = off, default since the Wave 57 test)
     // Wave A1 audio (src/vita/vita_audio_fast.cpp)
@@ -92,6 +94,7 @@ struct VitaConfig {
     int eventShadowFix = 1;      // Wave 88: cutscene 0015: street shadow see-through as in 0014 (disc: opaque black)
     int menuLang = 0;            // Wave 82: in-game Vita settings menu language (0 = English, 1 = Francais)
     bool firstRunDone = false;   // Wave 85: true after user completes first-launch control style screen
+    bool repairedWave96 = false;     // Transient (not saved): see repairWave96Config
     bool menuLangSpecified = false;  // Transient (not saved): true when menu_lang was read from config.ini
 };
 
@@ -400,11 +403,15 @@ inline bool saveVitaConfig(const VitaConfig& cfg, const char* path = kVitaConfig
         "tex_burst_spread = %d\n"
         "# Wave 78: merge 3D opaque draws that share the same texture and pipeline state within an opaque pass (1 = on, 0 = off).\n"
         "merge_opaque = %d\n"
+        "# Wave 96: let lit 3D meshes join those merges, their light is computed by the CPU (1 = on, 0 = off).\n"
+        "merge_lit = %d\n"
+        "# Wave 97: shorter GPU work per pixel for the usual draws: steam, mist, particles (1 = on, 0 = off).\n"
+        "fast_pixels = %d\n"
         "# Wave 78: sceGxm display queue thread (0 = log which core it runs on, 1 = move it to Core 0).\n"
         "display_thread_core0 = %d\n",
         std::clamp(cfg.mipmaps, 0, 2), std::clamp(cfg.wide2dFix, 0, 1),
-        std::clamp(cfg.texBurstSpread, 0, 1), std::clamp(cfg.mergeOpaque, 0, 1),
-        std::clamp(cfg.displayThreadCore0, 0, 1));
+        std::clamp(cfg.texBurstSpread, 0, 1), std::clamp(cfg.mergeOpaque, 0, 1), std::clamp(cfg.mergeLit, 0, 1),
+        std::clamp(cfg.fastPixels, 0, 1), std::clamp(cfg.displayThreadCore0, 0, 1));
 
     // Waves 73-75 switches.
     std::fprintf(f,
@@ -498,6 +505,47 @@ inline bool parseAudioTuningKey(VitaConfig& cfg, const char* key, const char* va
 
 }  // namespace detail
 
+namespace detail {
+// Wave 98: the Wave 96 build had a menu compiled against the older VitaConfig (one field less), so it read
+// every field after merge_opaque four bytes off and saved that: PS icons off, L = camera, dead zone 5...
+// Such a file is the only one with hints_seen_mask = 15. What the shift kept is moved back, the rest goes
+// to its default. `diagRaw`: diagonal_boost as written (the dead zone, when it is not 0 or 1). A later
+// build may have saved the file again after the player corrected some lines: those are kept.
+inline bool repairWave96Config(VitaConfig& cfg, long diagRaw) {
+    if (cfg.hintsSeenMask != 15) return false;
+    const VitaConfig def{};
+    const bool untouched = diagRaw > 1;
+    if (untouched) {
+        cfg.controlPreset = std::clamp(cfg.rightStickCam, 0, 1);
+        cfg.menuLang = cfg.firstRunDone ? 1 : 0;
+        cfg.fastSpinDash = cfg.skipBootLogos ? 1 : 0;
+        cfg.skipBootLogos = def.skipBootLogos;
+    }
+    if (untouched || (cfg.rightStickCam == 1 && cfg.lButtonRole == 2)) {
+        cfg.rightStickCam = cfg.lButtonRole;
+        cfg.lButtonRole = def.lButtonRole;
+    }
+    if (untouched) cfg.stickDeadzonePct = std::clamp(int(diagRaw), 5, 25);
+    else if (cfg.stickDeadzonePct == 5) cfg.stickDeadzonePct = def.stickDeadzonePct;
+    if (untouched) cfg.diagonalBoost = def.diagonalBoost;
+    cfg.controlHints = cfg.controlPreset == 1;
+    cfg.hintsSeenMask = 0;
+    cfg.displayThreadCore0 = def.displayThreadCore0;
+    cfg.objectDrawDistance = def.objectDrawDistance;
+    cfg.audioNativeVoice = def.audioNativeVoice;
+    cfg.audioLazyWake = def.audioLazyWake;
+    cfg.audioLateWaitMs = def.audioLateWaitMs;
+    cfg.eventTest = def.eventTest;
+    cfg.eventTestId = def.eventTestId;
+    cfg.drawHelper = def.drawHelper;
+    cfg.videoCores = def.videoCores;
+    cfg.eventShadowFix = def.eventShadowFix;
+    cfg.firstRunDone = true;
+    cfg.repairedWave96 = true;
+    return true;
+}
+}  // namespace detail
+
 inline VitaConfig loadVitaConfig(const char* path = kVitaConfigPath, bool createIfMissing = true) {
     VitaConfig cfg{};
     if (!path || !*path) return cfg;
@@ -508,6 +556,7 @@ inline VitaConfig loadVitaConfig(const char* path = kVitaConfigPath, bool create
         return cfg;
     }
 
+    long diagRaw = 0;
     char line[256];
     while (std::fgets(line, sizeof(line), f)) {
         // Strip inline comments starting with '#' or ';'
@@ -693,6 +742,14 @@ inline VitaConfig loadVitaConfig(const char* path = kVitaConfigPath, bool create
             char* end = nullptr;
             const long v = std::strtol(val, &end, 10);
             if (end != val) cfg.mergeOpaque = std::clamp(int(v), 0, 1);
+        } else if (std::strcmp(key, "merge_lit") == 0) {
+            char* end = nullptr;
+            const long v = std::strtol(val, &end, 10);
+            if (end != val) cfg.mergeLit = std::clamp(int(v), 0, 1);
+        } else if (std::strcmp(key, "fast_pixels") == 0) {
+            char* end = nullptr;
+            const long v = std::strtol(val, &end, 10);
+            if (end != val) cfg.fastPixels = std::clamp(int(v), 0, 1);
         } else if (std::strcmp(key, "display_thread_core0") == 0) {
             char* end = nullptr;
             const long v = std::strtol(val, &end, 10);
@@ -763,6 +820,7 @@ inline VitaConfig loadVitaConfig(const char* path = kVitaConfigPath, bool create
             }
         } else if (std::strcmp(key, "diagonal_boost") == 0 || std::strcmp(key, "diagonalboost") == 0) {
             cfg.diagonalBoost = detail::parseBoolValue(val, cfg.diagonalBoost);
+            diagRaw = std::strtol(val, nullptr, 10);
         } else if (std::strcmp(key, "control_hints") == 0 || std::strcmp(key, "controlhints") == 0) {
             cfg.controlHints = detail::parseBoolValue(val, cfg.controlHints);
         } else if (std::strcmp(key, "hints_seen_mask") == 0 || std::strcmp(key, "hintsseenmask") == 0) {
@@ -810,6 +868,7 @@ inline VitaConfig loadVitaConfig(const char* path = kVitaConfigPath, bool create
 
     detail::sanitizeRenderResolution(cfg.renderWidth, cfg.renderHeight);
     std::fclose(f);
+    if (detail::repairWave96Config(cfg, diagRaw)) saveVitaConfig(cfg, path);
     return cfg;
 }
 

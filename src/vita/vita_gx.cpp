@@ -18,6 +18,7 @@
 #include "vita/vita_draw_jobs.h"
 #include "vita/vita_event_fix.h"
 #include "vita/vita_gx.h"
+#include "vita/vita_pixel_fast.h"
 #define SA2B_WAVE91_GX 1  // tools/vita/tests
 #include "runtime/gx.h"
 #include "runtime/runtime.h"
@@ -129,6 +130,9 @@ int g_vitaMipmaps = 2;        // Wave 70: config.ini mipmaps (0 off, 1 game-mark
 bool g_vitaWide2dFix = true;  // Wave 70: config.ini wide_2d_fix
 bool g_vitaTexBurstSpread = true;      // Wave 78: config.ini tex_burst_spread
 bool g_vitaMergeOpaque = true;         // Wave 78: config.ini merge_opaque
+bool g_vitaMergeLit = true;            // Wave 96: config.ini merge_lit
+#define SA2B_WAVE96_GX 1  // tools/vita/tests
+bool g_vitaFastPixels = true;          // Wave 97: config.ini fast_pixels
 bool g_vitaDrawHelper = true;          // Wave 91: config.ini draw_helper
 bool g_vitaDisplayThreadCore0 = false; // Wave 78: config.ini display_thread_core0 (0 = log core only)
 
@@ -1554,7 +1558,9 @@ struct CgProg {
 };
 
 // 0: Flat+Opaque, 1: Flat+AlphaTest, 2: Lit+Opaque, 3: Lit+AlphaTest
-CgProg s_cgProgs[4]{};
+// Wave 97: 4: Flat, texture * colour, 5: same + "alpha > reference" (0 when not built)
+constexpr int kCgFastBase = 4;
+CgProg s_cgProgs[6]{};
 bool s_cgReady = false;
 int s_boundProg = -1;
 int s_boundAttrProg = -1;
@@ -1755,15 +1761,20 @@ inline void copyVertsNeon(BatchVertex* __restrict dst, const BatchVertex* __rest
 }
 
 void runCopyJob(const CopyJobs<BatchVertex>::Job& j) {
-    if (j.transform) copyTransformVertsNeon(j.dst, j.src, j.count, j.mv);
+    if (j.lit) bakeLitVerts(j.dst, j.src, j.count, j.mv, j.bake);
+    else if (j.transform) copyTransformVertsNeon(j.dst, j.src, j.count, j.mv);
     else copyVertsNeon(j.dst, j.src, j.count);
 }
 
 // Cached vertices to the frame, here or on Core 0. mv: transformed to eye space on the way.
-inline void putCachedVerts(BatchVertex* dst, const BatchVertex* src, size_t count, const float* mv) {
+// bake: lit on the way too (Wave 96, needs mv).
+inline void putCachedVerts(BatchVertex* dst, const BatchVertex* src, size_t count, const float* mv,
+                           const LitBake* bake = nullptr) {
     if (s_copyJobs.on && count >= kCopyJobMinVerts) {
-        s_copyJobs.push(dst, src, u32(count), mv);
+        s_copyJobs.push(dst, src, u32(count), mv, bake);
         s_batchHasJobs = true;
+    } else if (bake) {
+        bakeLitVerts(dst, src, count, mv, *bake);
     } else if (mv) {
         copyTransformVertsNeon(dst, src, count, mv);
     } else {
@@ -3131,6 +3142,19 @@ bool initCgShaders() {
         buildCgProgram(s_cgProgs[2], vsLit, fsOpaque, true, "litOpaque") &&
         buildCgProgram(s_cgProgs[3], vsLit, fsAlpha, true, "litAlpha");
 
+    if (ok && g_vitaFastPixels) {  // Wave 97: on failure the general programs stay in use
+        const char* const src[2] = {kCgFragTexColSrc, kCgFragTexColGreaterSrc};
+        const char* const label[2] = {"flatTexCol", "flatTexColGreater"};
+        for (int i = 0; i < 2; i++) {
+            const GLuint fs = compileCgShader(GL_CG_FRAGMENT_SHADER_EXT, src[i], label[i]);
+            if (!fs) continue;
+            if (!buildCgProgram(s_cgProgs[kCgFastBase + i], vsFlat, fs, false, label[i])) s_cgProgs[kCgFastBase + i] = {};
+            glDeleteShader(fs);
+        }
+    }
+    log("[vita-gx] fast_pixels=%d (short pixel shaders built: %d)\n", int(g_vitaFastPixels),
+        int(s_cgProgs[kCgFastBase].prog != 0) + int(s_cgProgs[kCgFastBase + 1].prog != 0));
+
     glDeleteShader(vsFlat);
     glDeleteShader(vsLit);
     glDeleteShader(fsOpaque);
@@ -3203,11 +3227,22 @@ inline float texEnvToCode(bool textured, GLint mode) {
     return 1.f;
 }
 
+// Wave 97: the short pixel shader when it draws the same thing, else the general one.
+inline int cgProgFor(const GlPipelineState& st) {
+    const PixelState ps{st.gpuLit, st.textured && texEnvToCode(true, st.texEnvMode) == 1.f, st.blendEnable,
+                        st.blendSrc == GL_SRC_ALPHA,
+                        (st.blendDst == GL_ONE || st.blendDst == GL_ONE_MINUS_SRC_ALPHA) && st.blendEq == GL_FUNC_ADD,
+                        st.depthMask, st.alphaTestEnable, st.alphaFunc == GL_GREATER, st.alphaRef};
+    const int kind = pixelFastKind(ps);
+    if (kind != PIXEL_ANY && s_cgProgs[kCgFastBase + kind - 1].prog) return kCgFastBase + kind - 1;
+    return (st.gpuLit ? 2 : 0) | (st.alphaTestEnable ? 1 : 0);
+}
+
 void applyCgState(const GlPipelineState& st) {
     const bool force = !s_glStateValid;
     const GlPipelineState& cur = s_appliedState;
 
-    const int progIdx = (st.gpuLit ? 2 : 0) | (st.alphaTestEnable ? 1 : 0);
+    const int progIdx = cgProgFor(st);
     const bool progChanged = force || (progIdx != s_boundProg);
     const CgProg& cp = s_cgProgs[progIdx];
     if (progChanged) {
@@ -3303,7 +3338,7 @@ void applyCgState(const GlPipelineState& st) {
         glBlendEquation(st.blendEq);
     }
 
-    if (st.alphaTestEnable && (progChanged || !cur.alphaTestEnable || st.alphaFunc != cur.alphaFunc || st.alphaRef != cur.alphaRef)) {
+    if (st.alphaTestEnable && cp.uAlphaTest != -1 && (progChanged || !cur.alphaTestEnable || st.alphaFunc != cur.alphaFunc || st.alphaRef != cur.alphaRef)) {
         glUniform2f(cp.uAlphaTest, glAlphaFuncToCode(st.alphaFunc), st.alphaRef);
     }
 
@@ -3321,7 +3356,7 @@ void applyCgState(const GlPipelineState& st) {
     if (st.textured && (force || !cur.textured || st.texId != cur.texId)) {
         glBindTexture(GL_TEXTURE_2D, st.texId);
     }
-    if (progChanged || st.textured != cur.textured || (st.textured && st.texEnvMode != cur.texEnvMode)) {
+    if (cp.uTexMode != -1 && (progChanged || st.textured != cur.textured || (st.textured && st.texEnvMode != cur.texEnvMode))) {
         glUniform1f(cp.uTexMode, texEnvToCode(st.textured, st.texEnvMode));
     }
 
@@ -6078,8 +6113,32 @@ bool drawPrimitive(const u8* data, u32 count, u32 prim, u32 fmt, bool widescreen
                 targetState.colBias[3] = matFromVtxA ? addA : (matReg[3] * mulA + addA);
             }
             const u8 dlKind = (useGpuLit || dlGpuLitNew) ? 3u : dlVclrHw ? 1u : dlConstHwCopy ? 2u : 4u;
-            const bool fuseEye = g_vitaMergeOpaque && useHwMv && (dlKind == 1u || dlKind == 2u) &&
-                                 isOpaque3DState(targetState);
+            // Wave 96: a lit mesh of the 3D scene gets its light with the copy and joins the unlit ones.
+            // Translucent ones too: a second layer on an opaque mesh must land on the same depth values.
+            const bool bakeLit = g_vitaMergeOpaque && g_vitaMergeLit && useHwMv && dlKind == 3u &&
+                                 targetState.proj[15] == 0.f && !targetState.ninja2D;
+            LitBake bake;
+            if (bakeLit) {
+                for (u32 i = 0; i < 3u; i++) {
+                    bake.amb[i] = targetState.ambRgb[i];
+                    bake.dir0[i] = targetState.lightDir[0][i];
+                    bake.col0[i] = targetState.lightCol[0][i];
+                    bake.dir1[i] = targetState.lightDir[1][i];
+                    bake.col1[i] = targetState.lightCol[1][i];
+                    bake.mul[i] = targetState.matCol[i] * targetState.tevMul[i];
+                    bake.add[i] = targetState.tevAdd[i];
+                    targetState.colScale[i] = 1.f;
+                    targetState.colBias[i] = 0.f;
+                }
+                bake.amb[3] = bake.dir0[3] = bake.col0[3] = bake.dir1[3] = bake.col1[3] = bake.mul[3] = 0.f;
+                bake.add[3] = targetState.matCol[3];
+                bake.diffFn = targetState.diffFn;
+                targetState.colScale[3] = 1.f;
+                targetState.colBias[3] = 0.f;
+                targetState.gpuLit = false;
+            }
+            const bool fuseEye = bakeLit || (g_vitaMergeOpaque && useHwMv && (dlKind == 1u || dlKind == 2u) &&
+                                             isOpaque3DState(targetState));
             const bool effHwMv = useHwMv && !fuseEye;
             if (dlKind == 1u || dlKind == 2u) {
                 s_dlFsc.gen = s_ren.drawStateGen;
@@ -6143,7 +6202,8 @@ bool drawPrimitive(const u8* data, u32 count, u32 prim, u32 fmt, bool widescreen
                                 nvOut[i] = BatchVertex{s.px, s.py, s.pz, s.u, s.v, s.nx8, s.ny8, s.nz8, 0u};
                             }
                         }
-                        putCachedVerts(outV, hit->nrmVerts.data(), nv, nullptr);
+                        putCachedVerts(outV, hit->nrmVerts.data(), nv, bakeLit ? targetState.mv : nullptr,
+                                       bakeLit ? &bake : nullptr);
                     } else {
                         for (size_t i = 0; i < nv; i++) {
                             const DlVert& s = srcV[i];
@@ -6156,6 +6216,7 @@ bool drawPrimitive(const u8* data, u32 count, u32 prim, u32 fmt, bool widescreen
                         outV[i] = BatchVertex{s.px, s.py, s.pz, 0.f, 0.f, s.nx8, s.ny8, s.nz8, 0u};
                     }
                 }
+                if (bakeLit && !(needTex && useGpuUv)) bakeLitVerts(outV, outV, nv, targetState.mv, bake);
             } else if (dlConstHw) {
                 dlPathAdd(DH_CONST_HW, nv);
                 if (dlConstHwCopy) {
@@ -9555,6 +9616,84 @@ std::string vitaGxMemSummary() {
     return buf;
 }
 
+// Wave 97: one drawn frame in 30, how many times over the see-through draws cover the screen, and
+// with which textures. Core 0 only.
+struct FillStat {
+    u32 slot = 0, tris = 0, additive = 0;
+    float share = 0.f;
+};
+struct FillWin {
+    u32 frames = 0, draws = 0;
+    float sum = 0.f, worst = -1.f;
+    FillStat top[4]{};
+};
+FillWin s_fillWin;
+
+void fillEstimate(const PreparedFrame& f) {
+    static FillStat st[64];
+    u32 n = 0, draws = 0;
+    float total = 0.f;
+    for (const FrameCmd& cmd : f.cmds) {
+        if (cmd.type != FrameCmd::Draw || !cmd.state.blendEnable) continue;
+        const bool strip = cmd.mode == GL_TRIANGLE_STRIP;
+        if (!strip && cmd.mode != GL_TRIANGLES) continue;
+        const u32 cnt = cmd.indexCount ? cmd.indexCount : cmd.vertCount;
+        if (cnt < 3u) continue;
+        float mvp[16];
+        if (cmd.state.hasMv) mulMat4ColMajor(cmd.state.proj, cmd.state.mv, mvp);
+        else std::memcpy(mvp, cmd.state.proj, sizeof(mvp));
+        const float vp = float(cmd.state.vpW) * float(cmd.state.vpH) / float(s_fbW * s_fbH);
+        float share = 0.f;
+        u32 tris = 0;
+        for (u32 i = 0; i + 2u < cnt; i += strip ? 1u : 3u) {
+            float t[3][3];
+            for (u32 k = 0; k < 3u; k++) {
+                const size_t vi = size_t(cmd.firstVert) + (cmd.indexCount ? f.indices.data()[cmd.firstIndex + i + k] : i + k);
+                if (vi >= f.verts.size()) return;
+                const BatchVertex& v = f.verts.data()[vi];
+                t[k][0] = mvp[0] * v.x + mvp[4] * v.y + mvp[8] * v.z + mvp[12];
+                t[k][1] = mvp[1] * v.x + mvp[5] * v.y + mvp[9] * v.z + mvp[13];
+                t[k][2] = mvp[3] * v.x + mvp[7] * v.y + mvp[11] * v.z + mvp[15];
+            }
+            share += triScreenShare(t);
+            tris++;
+        }
+        share *= vp;
+        total += share;
+        draws++;
+        const u32 slot = cmd.state.textured ? u32(cmd.state.texId) : 0u;
+        const u32 add = cmd.state.blendDst == GL_ONE;
+        u32 k = 0;
+        while (k < n && (st[k].slot != slot || st[k].additive != add)) k++;
+        if (k == 64u) continue;
+        if (k == n) st[n++] = {slot, 0u, add, 0.f};
+        st[k].tris += tris;
+        st[k].share += share;
+    }
+    FillWin& w = s_fillWin;
+    w.frames++;
+    w.draws += draws;
+    w.sum += total;
+    if (total <= w.worst) return;
+    w.worst = total;
+    std::sort(st, st + n, [](const FillStat& a, const FillStat& b) { return a.share > b.share; });
+    for (u32 k = 0; k < 4u; k++) w.top[k] = k < n ? st[k] : FillStat{};
+}
+
+// Called on Core 0 with the other lines of the window.
+std::string vitaGxTakeFill() {
+    const FillWin w = s_fillWin;
+    s_fillWin = FillWin{};
+    if (!w.frames) return {};
+    char buf[320];
+    int n = std::snprintf(buf, sizeof(buf), "see-through draws cover the screen %.1f times (worst %.1f), %.0f draws, %u frames looked at | worst:",
+                          double(w.sum) / w.frames, double(w.worst), double(w.draws) / w.frames, w.frames);
+    for (const FillStat& t : w.top)
+        if (t.tris && n < int(sizeof(buf)) - 1)
+            n += std::snprintf(buf + n, sizeof(buf) - size_t(n), " tex%u%s x%.1f (%u tris)", t.slot, t.additive ? "+" : "", double(t.share), t.tris);
+    return buf;
+}
+
 bool vitaGxRenderFrame(bool widescreen) {
     if (!s_glReady) return false;
     s_widescreen.store(widescreen, std::memory_order_relaxed);
@@ -9588,6 +9727,11 @@ bool vitaGxRenderFrame(bool widescreen) {
         std::lock_guard<std::mutex> lk(s_prepOutMu);
         if (s_prepPool.size() < 2u) s_prepPool.push_back(std::move(prep));
         return false;
+    }
+
+    {
+        static u32 s_fillTick = 0;
+        if (++s_fillTick % 30u == 0u) fillEstimate(*prep);  // before the texture slots become GL names
     }
 
     const bool useCg = s_cgReady;

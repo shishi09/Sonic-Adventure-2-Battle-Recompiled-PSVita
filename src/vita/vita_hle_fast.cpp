@@ -1,6 +1,7 @@
 // Native ARM/VFP HLE replacements for hot GameCube SDK GX, OS, cache, matrix/vector math, and libc functions.
 #include "runtime/runtime.h"
 #include "runtime/sched.h"
+#include "vita/vita_bogy_shadow.h"
 #include "vita/vita_mpeg_fast.h"
 #include "vita/vita_mpeg_kernels.h"
 #include "vita/vita_controls.h"
@@ -11559,6 +11560,66 @@ void dispMaybeLog() {
 }
 }  // namespace
 
+// Wave 96: King Boom Boo, shadow of the hidden ghost (why and geometry: vita_bogy_shadow.h). Runs right
+// after the boss DisplaySub, which returns at once in that state. The land is already drawn (list 0).
+namespace {
+constexpr u32 kBogyRel = 85u;            // boss_bigbogyD.rel
+constexpr u32 kBogyDisp = 0x77BCu;       // 1: DisplaySub of the boss
+constexpr u32 kBogyShadowObj = 0x12FC0u; // 5: shadow model, what 1:8010 draws
+constexpr u32 kBogyShadowMot = 0x1FFC4u; // 5: its motion
+constexpr u32 kBogyPushMatrix = 0x80116098u;
+
+void bogyShadowDraw(Ctx& c, u32 task) {
+    u8* const m = g_mem;
+    static bool s_hidden = false;
+    const u32 ent = rd32_m(m, task + 0x34u), work = rd32_m(m, task + 0x38u), holder = rd32_m(m, task + 0x40u);
+    if (ent == 0u || work == 0u || holder == 0u) return;
+    const u32 state = rd32_m(m, holder + 0x10u);
+    if (state == 0u || hostp(state)[1] != 2u) {
+        s_hidden = false;
+        return;
+    }
+    const u8* const e = hostp(ent);
+    const float x = loadF32(e + 0x14u), y = loadF32(e + 0x18u), z = loadF32(e + 0x1Cu);
+    const float scale = loadF32(e + 0x20u), ground = loadF32(hostp(work + 0xD8u));
+    const bool floor = rd32_m(m, ent + 8u) == 0u;
+    float local[12];
+    if (floor) {
+        const u8* const lut = hostp(0x802D7758u + ((rd32_m(m, ent + 0x10u) << 3) & 0x7FFF8u));
+        bogyShadowFloor(local, x, ground, z, loadF32(lut), loadF32(lut + 4u), scale);
+    } else if (!bogyShadowTower(local, x, y, z, scale)) {
+        return;
+    }
+    if (!s_hidden) {  // one line per dive: proves in boot_play.log that the shadow was drawn
+        s_hidden = true;
+        log("[bogy] hidden ghost: shadow on the %s at (%.0f, %.0f, %.0f) scale %.2f\n", floor ? "floor" : "tower",
+            double(x), double(floor ? ground : y), double(z), double(scale));
+    }
+    u8 material[16];
+    std::memcpy(material, hostp(0x803578B0u), sizeof(material));
+    guestCall(c, 0x8002B304u);              // save control flags
+    guestCall(c, 0x8002B35Cu);              // save strip attributes
+    guestCall(c, 0x8002B2D8u, {0x224u});    // no offset material, no clip
+    guestCall(c, 0x8002B2E8u, {0x810u});    // constant material, constant attributes
+    guestCall(c, 0x801218C8u, {0xFFu, 0xF00u});  // unlit, translucent
+    c.f[1] = 0.75;  // the game's own silhouette alpha (0xC0)
+    c.f[2] = c.f[3] = c.f[4] = 0.0;
+    guestCall(c, 0x800156FCu);
+    guestCall(c, kBogyPushMatrix, {0u});
+    u8* const cur = hostp(rd32_m(m, c.r[13] + 0xFFFF8E04u));
+    float view[12], out[12];
+    for (u32 i = 0u; i < 12u; i++) view[i] = loadF32(cur + i * 4u);
+    bogyMul(out, view, local);
+    for (u32 i = 0u; i < 12u; i++) storeF32(cur + i * 4u, out[i]);
+    c.f[1] = double(loadF32(hostp(work + 0xD0u)));  // animation frame
+    guestCall(c, 0x8011E214u, {g_relBase[kBogyRel][5] + kBogyShadowObj, g_relBase[kBogyRel][5] + kBogyShadowMot});
+    guestCall(c, 0x801160E4u, {1u});
+    std::memcpy(hostp(0x803578B0u), material, sizeof(material));
+    guestCall(c, 0x8002B348u);
+    guestCall(c, 0x8002B2F8u);
+}
+}  // namespace
+
 HLE(sa2bRunObjectListDisplay) {
     u8* const m = g_mem;
     const u32 list = c.r[3];
@@ -11571,6 +11632,7 @@ HLE(sa2bRunObjectListDisplay) {
     const u32 tList0 = sample ? sceKernelGetProcessTimeLow() : 0u;
     u32 objs = 0u;
     u32 obj = head;
+    const u32 bogyDisp = g_relLinked[kBogyRel].load(std::memory_order_relaxed) ? g_relBase[kBogyRel][1] + kBogyDisp : 0u;
     const bool light = g_vitaLightLoops;  // Wave 75
     for (;;) {
         const u32 disp = rd32_m(m, obj + 0x14u);
@@ -11609,6 +11671,7 @@ HLE(sa2bRunObjectListDisplay) {
             }
             g_profCurFn = 0x80071998u;
         }
+        if (bogyDisp != 0u && disp == bogyDisp) [[unlikely]] bogyShadowDraw(c, obj);  // Wave 96
         wr32_mem(m, c.r[13] + 0xFFFF8788u, 0u);
         if (rd32_m(m, obj + 0xCu) != 0u) {
             c.r[3] = obj;

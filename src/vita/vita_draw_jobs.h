@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstdint>
 
+#include "vita/vita_lit_bake.h"
+
 namespace rt {
 
 template <class V>
@@ -18,7 +20,9 @@ struct CopyJobs {
         const V* src;
         uint32_t count;
         bool transform;
+        bool lit;       // Wave 96: transform and light (vita_lit_bake.h)
         float mv[16];
+        LitBake bake;
     };
     Job jobs[kJobs];
     std::atomic<uint32_t> busy[kJobs] = {};  // handed over and not finished
@@ -45,7 +49,7 @@ struct CopyJobs {
         for (uint32_t turn = 0; b.load(std::memory_order_acquire); turn++)
             if (!runOne()) relax(turn);
     }
-    void push(V* dst, const V* src, uint32_t count, const float* mv) {
+    void push(V* dst, const V* src, uint32_t count, const float* mv, const LitBake* bake = nullptr) {
         const uint32_t p = published.load(std::memory_order_relaxed);
         waitSlot(busy[p % kJobs]);
         Job& j = jobs[p % kJobs];
@@ -55,6 +59,8 @@ struct CopyJobs {
         j.transform = mv != nullptr;
         if (mv)
             for (int i = 0; i < 16; i++) j.mv[i] = mv[i];
+        j.lit = bake != nullptr;
+        if (bake) j.bake = *bake;
         busy[p % kJobs].store(1u, std::memory_order_relaxed);
         published.store(p + 1u, std::memory_order_release);
         total.store(total.load(std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
