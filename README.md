@@ -1,3 +1,72 @@
+# Sonic Adventure 2: Battle Recompiled — PS Vita
+
+A native **PS Vita** port of **Sonic Adventure 2: Battle** (GameCube, USA) by **shishi09**, built on
+[sonsegajp's static recompilation](https://github.com/sonsegajp/Sonic-Adventure-2-Battle-Recompiled).
+The game's PowerPC code is translated to C++ ahead of time and compiled natively for the PS Vita —
+no emulator.
+
+**Nothing of the game is included: no `.vpk`, no game data, and no translated code.** Sharing a `.vpk`
+would mean sharing SEGA's code. You build it yourself on your computer from your own USA disc image
+(`GSNE8P`). Please do not post or ask for builds.
+
+👉 **Full build & install guide: [docs/VITA.md](docs/VITA.md)**
+
+## Highlights
+
+- Story, levels, bosses, cutscenes, videos, menus, Chao World and 1-player Kart races
+- 30 fps target at native 960x544, with a **Balanced** preset (720x408) for heavy scenes
+- Two control layouts chosen on first launch: **Modern PS Vita** (camera on the right stick, one
+  button per action) or **Classic GameCube**
+- In-game settings menu (**SELECT + L** or **R**): video, audio, controls, English/French, button guide
+- LiveArea bubble pictures generated from your own disc
+
+<p>
+  <img src="docs/vita_city_escape.png" width="49%" alt="City Escape on a PS Vita">
+  <img src="docs/vita_city_escape_truck.png" width="49%" alt="The truck chase in City Escape">
+</p>
+<p>
+  <img src="docs/vita_boss_f6t.png" width="49%" alt="The F-6t Big Foot boss">
+  <img src="docs/vita_settings.png" width="49%" alt="The PS Vita settings menu (SELECT + L or R)">
+</p>
+
+![The controls tab of the settings menu](docs/vita_settings_controls.png)
+
+*Screenshots taken on a real PS Vita (the green number is the frame rate).*
+
+## What you need
+
+- A PS Vita with HENkaku or h-encore, VitaShell, `ur0:data/libshacccg.suprx`, and about 1.6 GB free on `ux0:`
+- Your own **USA** disc image (`GSNE8P`, plain `.iso`)
+- To build: **a Mac with Apple Silicon or Linux** with Python 3, a recent LLVM and Docker (about 20 minutes on a Mac; Windows via WSL2 untested)
+- Recommended: **PSVshell** (500 MHz)
+
+Step-by-step instructions: **[docs/VITA.md](docs/VITA.md)**.
+
+## Known issues (PS Vita)
+
+- Only the USA version works; the European and Japanese ones do not.
+- The 2-player modes (split screen) are not supported: the port handles one controller only. Kart
+  races for one player work.
+- The build was tested on a Mac with Apple Silicon and on Linux (ARM, in a container); not yet on an
+  x86 PC or on Windows.
+- Without a PSVshell profile the console runs at 444 MHz: Metal Harbor stayed at 28-30 fps, the other
+  heavy levels were only measured at 500 MHz. The **Balanced** preset (720x408) helps if a level slows
+  down.
+- Changing header files (`.h`) needs a clean build: see [Updating](docs/VITA.md#updating).
+
+Report a problem with `ux0:data/sa2b/boot_play.log` and the level's name in the **Issues** tab.
+
+## How it was made
+
+The port was written with AI coding assistants (Anthropic's Claude Code, and Google's Gemini for
+part of it). shishi09 directed the work, tested every change on a real PS Vita, and checked the logs
+and measurements before keeping a fix.
+
+---
+
+<details>
+<summary><strong>Upstream PC version README (by sonsegajp)</strong></summary>
+
 # Sonic Adventure 2 Battle: Recompiled
 
 A native PC version of **Sonic Adventure 2: Battle** (GameCube, USA), made by static recompilation:
@@ -90,52 +159,7 @@ Tails/Eggman, Knuckles/Rouge); the host drives the menus and cutscenes. Co-op ha
 (`saves/coop`). In the game, **F1** opens the co-op menu (colours, name, Discord) and **T** the chat.
 All of it: [docs/COOP.md](docs/COOP.md).
 
-## PS Vita
-
-The game also runs on a PS Vita with homebrew, at 30 fps and 960x544, with its own controls and
-settings menu. You build it from your own disc, like the PC version, but by hand for now:
-[docs/VITA.md](docs/VITA.md).
-
-The PS Vita port is by **shishi09**, built on this project's recompiler and runtime. Like the PC
-version, it contains nothing of the game: the code modules and the bubble's pictures are made on
-your computer, from your disc.
-
-![City Escape on a PS Vita](docs/vita_city_escape.png)
-![The truck chase in City Escape](docs/vita_city_escape_truck.png)
-![The F-6t Big Foot boss](docs/vita_boss_f6t.png)
-![The PS Vita settings menu (SELECT + L or R)](docs/vita_settings.png)
-![The controls tab of the settings menu](docs/vita_settings_controls.png)
-
-*Screenshots taken on a PS Vita (the green number is the frame rate).*
-
-**There is no ready-made `.vpk`, and there will not be one.** It would contain the game's code,
-translated, so sharing it would mean sharing SEGA's work. Please do not post or ask for one.
-
-What you need, in short: a PS Vita with HENkaku or h-encore and VitaShell, `libshacccg.suprx`, about
-1.6 GB free, the **USA** disc image (`GSNE8P`), and **a Mac with Apple Silicon or Linux** with Docker
-to build it (about 20 minutes on the Mac). Windows should work inside WSL2, untested.
-
-### Known issues (PS Vita)
-
-- Only the USA version works; the European and Japanese ones do not.
-- The 2-player modes (split screen) are not supported: the port handles one controller only. Kart
-  races for one player work.
-- The build was tested on a Mac with Apple Silicon and on Linux (ARM, in a container); not yet on an
-  x86 PC or on Windows.
-- Without a PSVshell profile the console runs at 444 MHz: Metal Harbor stayed at 28-30 fps, the other
-  heavy levels were only measured at 500 MHz. The **Balanced** preset (720x408) helps if a level slows
-  down.
-- Changing header files (`.h`) needs a clean build: see [Updating](docs/VITA.md#updating).
-
-Report a problem with `ux0:data/sa2b/boot_play.log` and the level's name, in the Issues.
-
-### How it was made
-
-The port was written with AI coding assistants (Anthropic's Claude Code, and Google's Gemini for
-part of it). shishi09 directed the work, tested every change on a real PS Vita, and checked the logs and
-measurements before keeping a fix.
-
-## Building from source
+## Building from source (PC)
 
 Windows, Visual Studio 2022 (clang-cl), CMake and Ninja, Python 3.
 
@@ -160,21 +184,23 @@ How it works: [docs/PLAN.md](docs/PLAN.md). In short, `src/recompiler` finds eve
 interrupts, threads, DVD, audio DSP, memory card, video) and hands the game's GX command stream to
 [Aurora](https://github.com/encounter/aurora) (WebGPU) for drawing.
 
+</details>
+
 ## Credits and licences
 
-- This project's code: [PolyForm Noncommercial 1.0.0](LICENSE.md).
-- [Aurora](https://github.com/encounter/aurora) (MIT), with local changes in `patches/aurora`.
-- SDL3, Dawn, libpng, zlib, xxHash: see `THIRD_PARTY_NOTICES.txt` in a release.
-- [LLVM](https://llvm.org) 19.1.5's clang and lld (Apache 2.0 with LLVM Exceptions), bundled
-  unchanged for the setup.
-- The launcher's button lettering is rendered from Vipnagorgialla by Typodermic Fonts (words as
-  images; the font itself is not included).
-- PS Vita port: shishi09, under the same licence. It builds with [VitaSDK](https://vitasdk.org) and
+- Upstream PC project: [sonsegajp/Sonic-Adventure-2-Battle-Recompiled](https://github.com/sonsegajp/Sonic-Adventure-2-Battle-Recompiled), under [PolyForm Noncommercial 1.0.0](LICENSE.md).
+- PS Vita port: **shishi09**, under the same licence. It builds with [VitaSDK](https://vitasdk.org) and
   links [vitaGL](https://github.com/Rinnegatamante/vitaGL),
   [vitaShaRK](https://github.com/Rinnegatamante/vitaShaRK) and
   [math-neon](https://github.com/andrepuschmann/math-neon) (see each project for its licence).
   [VitaShell](https://github.com/TheOfficialFloW/VitaShell) and
   [PSVshell](https://github.com/Electry/PSVshell) are only used on the console.
+- [Aurora](https://github.com/encounter/aurora) (MIT), with local changes in `patches/aurora`.
+- SDL3, Dawn, libpng, zlib, xxHash: see `THIRD_PARTY_NOTICES.txt` in a release.
+- [LLVM](https://llvm.org) 19.1.5's clang and lld (Apache 2.0 with LLVM Exceptions), bundled
+  unchanged for the setup.
+- The PC launcher's button lettering is rendered from Vipnagorgialla by Typodermic Fonts (words as
+  images; the font itself is not included).
 
 Sonic Adventure 2: Battle is © SEGA. This project is not affiliated with or endorsed by SEGA or
 Nintendo. Please buy the game.
