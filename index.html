@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex"><!-- (on trial: to take away on the day it is announced) -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The page may only talk to its own site, and asks it for nothing but its own files: the disc cannot leave. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<title>Sonic Adventure 2 Battle, PS Vita</title>
+<meta name="description" content="Fabrique le portage PS Vita de Sonic Adventure 2: Battle à partir de votre disque, dans votre navigateur. Makes the PS Vita port from your own disc, in your browser.">
+<link rel="icon" href="icon.png">
+<link rel="preload" href="fonts/RussoOne-Regular.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<div id="lights" aria-hidden="true"></div>
+<header>
+  <ol id="stages"></ol>
+  <button id="lang" type="button"></button>
+</header>
+<main>
+  <section id="text" aria-live="polite"></section>
+  <section id="vita">
+    <svg viewBox="0 0 960 430" aria-hidden="true">
+      <defs>
+        <linearGradient id="shell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b3350"/><stop offset=".12" stop-color="#171c30"/><stop offset="1" stop-color="#0a0d1a"/></linearGradient>
+        <radialGradient id="stick" cx=".4" cy=".35" r=".7"><stop offset="0" stop-color="#3a4468"/><stop offset="1" stop-color="#0c1020"/></radialGradient>
+      </defs>
+      <path d="M150 8H280L300 2H660L680 8H810C905 8 954 100 954 215S905 422 810 422H150C55 422 6 330 6 215S55 8 150 8Z" fill="url(#shell)" stroke="#4d6bb8" stroke-width="2"/>
+      <path d="M150 17H810C897 17 944 104 944 215S897 413 810 413H150C63 413 16 326 16 215S63 17 150 17Z" fill="none" stroke="#7fa0ff" stroke-opacity=".16" stroke-width="2"/>
+      <rect x="196" y="48" width="568" height="334" rx="10" fill="#04060f"/>
+      <g fill="#1b2138" stroke="#4d6bb8" stroke-opacity=".6"><path d="M91 117h28v25h25v28h-25v25H91v-25H66v-28h25z"/></g>
+      <circle cx="122" cy="262" r="33" fill="url(#stick)" stroke="#4d6bb8" stroke-opacity=".7"/>
+      <circle cx="838" cy="262" r="33" fill="url(#stick)" stroke="#4d6bb8" stroke-opacity=".7"/>
+      <g fill="#1b2138" stroke="#4d6bb8" stroke-opacity=".6"><circle cx="855" cy="115" r="19"/><circle cx="814" cy="156" r="19"/><circle cx="896" cy="156" r="19"/><circle cx="855" cy="197" r="19"/><circle cx="104" cy="344" r="13"/><rect x="800" y="335" width="34" height="18" rx="9"/><rect x="852" y="335" width="34" height="18" rx="9"/></g>
+      <g fill="none" stroke-width="3"><path d="M855 105l9 16h-18z" stroke="#7fd6a4"/><rect x="806.500" y="148.500" width="15" height="15" stroke="#d58ad0"/><circle cx="896" cy="156" r="8.500" stroke="#ef7f7a"/><path d="M848 190l14 14m0-14l-14 14" stroke="#86a8ec"/></g>
+      <g fill="#7f93c8" font-size="9" text-anchor="middle" font-family="Russo One"><text x="817" y="367">SELECT</text><text x="869" y="367">START</text></g>
+      <g id="spots"><rect data-spot="select" x="787" y="325" width="60" height="50" rx="16"/><circle data-spot="circle" cx="896" cy="156" r="27"/><circle data-spot="cross" cx="855" cy="197" r="27"/></g>
+    </svg>
+    <div id="screen"></div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<input id="file" type="file" hidden>
+<noscript><p>Cette page a besoin de JavaScript. / This page needs JavaScript.</p></noscript>
+</body>
+</html>
