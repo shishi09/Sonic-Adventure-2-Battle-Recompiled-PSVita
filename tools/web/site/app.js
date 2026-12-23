@@ -12,6 +12,8 @@ const mb = n => Math.round(n / 1048576);
 
 const canWrite = "showDirectoryPicker" in window;  // Chrome, Edge and their family
 const missing = !("DecompressionStream" in window && "WebAssembly" in window && navigator.storage?.getDirectory && CSS.supports("width: 1cqw"));
+// (Safari gets the compiler wrong: false results, or the page dies. See tools/web/README.md)
+const safari = /AppleWebKit\//.test(navigator.userAgent) && !/Chrom(e|ium)\//.test(navigator.userAgent);
 const phone = navigator.userAgentData?.mobile ?? /Android|iPhone|iPad/.test(navigator.userAgent);
 
 // The state of the page. disc: null or {file, ok, why}; ready: null or {vpk, modules, same, checked}
@@ -59,7 +61,7 @@ const answer = (worker, message) => new Promise(ok => {
 const worker = name => new Worker(new URL(`./${name}-worker.js`, import.meta.url), { type: "module" });
 
 async function chooseDisc(file) {
-    if (!file || app.page !== "disc") return;
+    if (!file || app.page !== "disc" || missing || phone || safari) return;
     app.disc = { file, ok: false, why: "" }, app.ready = null, app.note = "", app.fail = null;
     if (/\.(zip|7z|rar)$/i.test(file.name)) {
         app.disc.why = tr("C'est une archive. Extrayez-la d'abord, puis choisissez le fichier .iso ou .rvz.", "This is an archive. Extract it first, then choose the .iso or .rvz file.");
@@ -187,7 +189,8 @@ const pages = {
         const d = app.disc, file = d && esc(d.file.name);
         spots();
         const title = `<h1>Sonic Adventure 2 Battle<small>${tr("sur votre PS Vita", "on your PS Vita")}</small></h1>`;
-        if (missing || phone) return [`${title}<p class="note">${phone ? tr("Ouvrez cette page sur un ordinateur, avec Chrome ou Edge.", "Open this page on a computer, with Chrome or Edge.") : tr("Ce navigateur est trop ancien pour cette page. Utilisez une version récente de Chrome ou Edge.", "This browser is too old for this page. Use a recent version of Chrome or Edge.")}</p>`, `<b>${tr("Sur ordinateur", "On a computer")}</b>`];
+        if (missing || phone || safari) return [`${title}<p class="note">${phone ? tr("Ouvrez cette page sur un ordinateur, avec Chrome ou Edge.", "Open this page on a computer, with Chrome or Edge.") :
+            safari ? tr("Safari ne peut pas fabriquer le jeu : il se trompe en exécutant nos outils. Ouvrez cette page avec <b>Chrome</b> ou <b>Edge</b>.", "Safari can't make the game: it makes mistakes when it runs our tools. Open this page with <b>Chrome</b> or <b>Edge</b>.") : tr("Ce navigateur est trop ancien pour cette page. Utilisez une version récente de Chrome ou Edge.", "This browser is too old for this page. Use a recent version of Chrome or Edge.")}</p>`, `<b>${safari && !phone ? tr("Avec Chrome ou Edge", "With Chrome or Edge") : tr("Sur ordinateur", "On a computer")}</b>`];
         const start = !d?.ok ? "" : app.ready
             ? `<p class="good">${tr("Le jeu est déjà prêt pour ce disque.", "The game is already prepared for this disc.")}</p><div class="row">${toCopy()}${bar("prepare", tr("Refaire", "Prepare again"), "quiet")}</div>`
             : `<p class="good">${tr("Bon disque : version USA.", "Right disc: USA version.")}</p>${bar("prepare", tr("Préparer le jeu", "Prepare the game"))}<p class="dim small">${tr("L'ordinateur va travailler plusieurs minutes. Vous pouvez faire autre chose, mais gardez cet onglet ouvert.", "The computer will work for several minutes. You can do something else, but keep this tab open.")}</p>`;

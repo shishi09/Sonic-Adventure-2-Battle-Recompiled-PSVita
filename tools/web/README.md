@@ -15,7 +15,7 @@ give the same bytes: the 272 objects, the 94 modules and the 95 fingerprints of 
 | `site/` | the page: `app.js` (screens), `prepare-worker.js` (disc, translation), `engine.js` + `tool-worker.js` (compile, link, pack), `copy-worker.js` (the card, or a `.zip`), `wasi.js` (runs a command-line program on files in memory) |
 | `llvm/`, `posix/` | how LLVM and the others are built with `zig cc` for `wasm32-wasi`, and the few functions they miss there |
 | `build_*.sh` | one per thing to build |
-| `test/` | `serve.py`, the local server (`/fake.html`: the page with a pretend card, for browsers without a folder window); `build.mjs` compares `engine.js` with a native run; `zip.mjs` makes the `.zip` outside a browser |
+| `test/` | `serve.py`, the local server (`/fake.html`: the page with a pretend card, for browsers without a folder window); `build.mjs` compares `engine.js` with a native run; `zip.mjs` makes the `.zip` outside a browser; `safari.swift` opens the page in Safari's engine and says why it stopped |
 | `../../src/installer/web.cpp`, `packed_disc.cpp` | our C++ side: steps 1 to 3; reading `.rvz`, `.wia`, `.gcz`, `.ciso` |
 
 ## Building it
@@ -44,4 +44,10 @@ branch that shares nothing with `master`. Its address: https://shishi09.github.i
 - A compiler takes up to 530 MB: `poolSize()` in `tools.js` decides how many run at once. When one crashes for lack
   of memory, its file is done again with one compiler less.
 - The prepared game stays in the browser's private storage for the page, so that closing the tab costs nothing.
+- **Safari can't be used**, and the page says so. Its optimiser (27.2, on an M5) gets some of clang's functions wrong:
+  wrong objects, "Out of bounds memory access", or the page dies, which looks like a lack of memory and is not. With
+  a new clang for each file 271 of the 272 came out right, the last one crashed one time in three. To look into it
+  again, Safari's command-line engine is in every Mac (`JavaScriptCore.framework/Versions/Current/Helpers/jsc`):
+  `--useOMGJIT=0` turns that optimiser off and everything comes out right; `--omgAllowlist=<file>` keeps it to some
+  functions, numbered without the 28 imported ones (33867, `SSAUpdaterImpl::FindAvailableVals`, is wrong on its own).
 - `objcopy` and `strip` are never given their own input as output: it takes `dup()`, which WASI doesn't have.

@@ -33,8 +33,9 @@ yourself, do not share it.
 
 ## Good to know
 
-- **Firefox and Safari** can't write to the Vita's card: the page gives you a `.zip` to copy there yourself
-  (3.2 GB free are needed on the computer).
+- **Safari does not work:** it makes mistakes when it runs the page's tools. On a Mac, use Edge or Chrome.
+- **Firefox was not tested.** It can't write to the Vita's card: the page would give you a `.zip` to copy there
+  yourself (3.2 GB free are needed on the computer).
 - **The game stays ready in your browser.** If you close the tab before the copy, choose the same disc again:
   there is nothing to do over. A button at the bottom of the first page deletes it.
 - **Updating later:** come back to the same page, prepare and copy again. Your saves stay.
@@ -86,8 +87,9 @@ pour vous, ne le partagez pas.
 
 ## Bon à savoir
 
-- **Firefox et Safari** ne savent pas écrire sur la carte de la Vita : la page vous donne un `.zip` à y copier
-  vous-même (il faut 3,2 Go libres sur l'ordinateur).
+- **Safari ne marche pas :** il se trompe en exécutant les outils de la page. Sur Mac, utilisez Edge ou Chrome.
+- **Firefox n'a pas été testé.** Il ne sait pas écrire sur la carte de la Vita : la page vous donnerait un `.zip`
+  à y copier vous-même (il faut 3,2 Go libres sur l'ordinateur).
 - **Le jeu reste prêt dans votre navigateur.** Si vous fermez l'onglet avant la copie, choisissez à nouveau le
   même disque : rien n'est à refaire. Un bouton en bas de la première page l'efface.
 - **Pour une mise à jour :** revenez sur la même page, préparez et copiez à nouveau. Vos sauvegardes restent.

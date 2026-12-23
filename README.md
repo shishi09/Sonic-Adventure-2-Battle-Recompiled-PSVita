@@ -53,7 +53,7 @@ Docker (about 20 minutes on a Mac). See **[docs/VITA.md](docs/VITA.md)**.
 - The 2-player modes (split screen) are not supported: the port handles one controller only. Kart
   races for one player work.
 - The installer page was tested on a Windows PC with a real PS Vita; not yet on macOS or Linux with a real
-  card, nor on a computer with 8 GB of memory or less.
+  card, nor on a computer with 8 GB of memory or less. Safari does not work: use Edge or Chrome.
 - The build by hand was tested on a Mac with Apple Silicon and on Linux (ARM, in a container); not yet on
   an x86 PC or on Windows.
 - Without a PSVshell profile the console runs at 444 MHz: Metal Harbor stayed at 28-30 fps, the other

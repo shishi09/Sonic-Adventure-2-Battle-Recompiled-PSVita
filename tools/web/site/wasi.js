@@ -286,7 +286,7 @@ export function run(module, args, fs, extra) {
         instance.exports._start();
     } catch (e) {
         if (e instanceof Exit) code = e.code;
-        else code = -1, text.push(`\n${args[0]} crashed: ${e && e.stack || e}\n`);
+        else code = -1, text.push(`\n${args[0]} crashed: ${e}\n${String(e?.stack ?? "").split("\n").slice(0, 12).join("\n")}\n`);
     }
     return { code, out: text.join(""), memory: memory ? memory.buffer.byteLength : 0 };
 }
