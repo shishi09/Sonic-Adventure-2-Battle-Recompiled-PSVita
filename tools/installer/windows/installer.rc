@@ -1,0 +1,25 @@
+#include <winver.h>
+1 ICON "../../../res/installer/icon.ico"
+1 24 "installer.manifest"
+1 VERSIONINFO
+FILEVERSION 1,0,1,0
+PRODUCTVERSION 1,0,1,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "SA2B PS Vita Installer"
+            VALUE "ProductName", "SA2B PS Vita Installer"
+            VALUE "FileVersion", "1.0.1"
+            VALUE "ProductVersion", "1.0.1"
+            VALUE "OriginalFilename", "SA2B Vita Installer.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

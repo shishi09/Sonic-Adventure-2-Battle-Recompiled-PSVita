@@ -1,0 +1,12 @@
+#!/bin/sh
+# The WebAssembly (WASI) compiler used for everything in the web installer: zig's bundled clang and libc,
+# plus what they lack (../posix, and the library build_libcxx.sh makes; WASI_CXX: its folder).
+H=$(dirname "$0"); L=${WASI_CXX:-$H/../../../build/web/libcxx}
+cpu=generic+simd128+bulk_memory+sign_ext+nontrapping_fptoint+mutable_globals+multivalue
+case " $* " in
+*" -c "*|*" -E "*|*" -S "*) cpu=$cpu${WASI_EXCEPTIONS:++exception_handling} ;;  # (zig's libc doesn't build with it)
+*) set -- "$@" -L"$L/lib" -lwebposix -lwasi-emulated-mman -lwasi-emulated-signal -lwasi-emulated-process-clocks -lwasi-emulated-getpid -Wl,-z,stack-size=16777216 ;;
+esac
+# (WEB_POSIX: to change when a header is added to ../posix, which zig's cache would not notice)
+exec zig cc -target wasm32-wasi -mcpu=$cpu \
+  -I"$H/../posix/include" -DWEB_POSIX=2 -fno-sanitize=undefined -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID "$@"

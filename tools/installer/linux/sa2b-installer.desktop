@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SA2B Vita Installer
+Comment=Install Sonic Adventure 2: Battle on a PS Vita, from your own disc
+Comment[fr]=Installer Sonic Adventure 2: Battle sur une PS Vita, depuis votre disque
+Exec=sa2b-installer
+Icon=sa2b-installer
+Categories=Game;Utility;

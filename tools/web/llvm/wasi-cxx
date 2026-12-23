@@ -1,0 +1,7 @@
+#!/bin/sh
+# C++ for WebAssembly: wasi-cc with the C++ library made by build_libcxx.sh (WASI_CXX: its folder; with
+# WASI_EXCEPTIONS set, the one that has exceptions). It is not called libc++: zig would take its own instead.
+B=$(dirname "$0")/../../../build/web
+if [ -n "$WASI_EXCEPTIONS" ]; then export WASI_CXX="${WASI_CXX:-$B/libcxx-eh}"; how=-fwasm-exceptions; else export WASI_CXX="${WASI_CXX:-$B/libcxx}"; how=-fno-exceptions; fi
+case " $* " in *" -c "*|*" -E "*|*" -S "*) set -- $how "$@" ;; *) set -- "$@" -L"$WASI_CXX/lib" -lcxxweb ;; esac
+exec "$(dirname "$0")/wasi-cc" -D__WASM__ -nostdinc++ -I"$WASI_CXX/include/c++" "$@"
