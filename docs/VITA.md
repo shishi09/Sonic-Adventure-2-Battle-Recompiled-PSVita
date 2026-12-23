@@ -6,6 +6,9 @@ This guide builds the PS Vita version from **your own disc** and installs it on 
 the code modules (`.suprx`) you make here contain code translated from the game: keep them for
 yourself, do not share them.
 
+**The easy way: [the installer page](VITA_INSTALLER.md)**, in Edge or Chrome, does everything below for you.
+This guide is for building it by hand.
+
 ## What you need
 
 **The game:** a disc image of the **USA** version (`GSNE8P`), as a plain `.iso`. Compressed images

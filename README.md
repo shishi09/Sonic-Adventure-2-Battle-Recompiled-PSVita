@@ -9,7 +9,11 @@ no emulator.
 would mean sharing SEGA's code. You build it yourself on your computer from your own USA disc image
 (`GSNE8P`). Please do not post or ask for builds.
 
-👉 **Full build & install guide: [docs/VITA.md](docs/VITA.md)**
+👉 **Easy way: [open the installer page](https://shishi09.github.io/Sonic-Adventure-2-Battle-Recompiled-PSVita/)** with Edge or Chrome on a computer. It makes the game from
+your disc inside the browser and copies it to the Vita: nothing to install, and nothing is sent anywhere.
+[Guide, English and French](docs/VITA_INSTALLER.md)
+
+👉 By hand, with a terminal: [docs/VITA.md](docs/VITA.md)
 
 ## Highlights
 
@@ -36,19 +40,22 @@ would mean sharing SEGA's code. You build it yourself on your computer from your
 ## What you need
 
 - A PS Vita with HENkaku or h-encore, VitaShell, `ur0:data/libshacccg.suprx`, and about 1.6 GB free on `ux0:`
-- Your own **USA** disc image (`GSNE8P`, plain `.iso`)
-- To build: **a Mac with Apple Silicon or Linux** with Python 3, a recent LLVM and Docker (about 20 minutes on a Mac; Windows via WSL2 untested)
+- Your own **USA** disc image (`GSNE8P`), `.iso` or `.rvz`
+- A computer with **Edge or Chrome**, for the [installer page](docs/VITA_INSTALLER.md)
 - Recommended: **PSVshell** (500 MHz)
 
-Step-by-step instructions: **[docs/VITA.md](docs/VITA.md)**.
+To build by hand instead: a Mac with Apple Silicon or Linux, a plain `.iso`, Python 3, a recent LLVM and
+Docker (about 20 minutes on a Mac). See **[docs/VITA.md](docs/VITA.md)**.
 
 ## Known issues (PS Vita)
 
 - Only the USA version works; the European and Japanese ones do not.
 - The 2-player modes (split screen) are not supported: the port handles one controller only. Kart
   races for one player work.
-- The build was tested on a Mac with Apple Silicon and on Linux (ARM, in a container); not yet on an
-  x86 PC or on Windows.
+- The installer page was tested on a Windows PC with a real PS Vita; not yet on macOS or Linux with a real
+  card, nor on a computer with 8 GB of memory or less.
+- The build by hand was tested on a Mac with Apple Silicon and on Linux (ARM, in a container); not yet on
+  an x86 PC or on Windows.
 - Without a PSVshell profile the console runs at 444 MHz: Metal Harbor stayed at 28-30 fps, the other
   heavy levels were only measured at 500 MHz. The **Balanced** preset (720x408) helps if a level slows
   down.
