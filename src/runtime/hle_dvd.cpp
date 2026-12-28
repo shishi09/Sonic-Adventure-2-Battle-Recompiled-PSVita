@@ -32,8 +32,28 @@ u64 gxFrames();  // src/runtime/gx.cpp
 
 namespace {
 std::FILE* s_disc = nullptr;
+std::string s_discPath;
+u64 s_discSize = 0;
+std::atomic<bool> s_discReopen{false};
+std::atomic<bool> s_driveResetTiming{false};
 std::vector<u8> s_fstCopy;  // the FST as read from the disc, for SA2_DVD_LOG checks
 std::mutex s_discLock;
+
+int seekDisc(std::FILE* f, u64 offset) {
+#if defined(_WIN32)
+    return _fseeki64(f, s64(offset), SEEK_SET);
+#else
+    return fseeko(f, off_t(offset), SEEK_SET);
+#endif
+}
+
+void delayRetryMs(u32 ms) {
+#if defined(__vita__)
+    sceKernelDelayThread(ms * 1000u);
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+#endif
+}
 
 // DVDCommandBlock (2001 SDK)
 enum : u32 {
@@ -66,14 +86,62 @@ std::deque<Request> s_queue;
 bool s_workerStarted = false;
 
 bool readRaw(u64 offset, void* dst, u32 len) {
+    if (len == 0) return true;
     std::lock_guard g(s_discLock);
-    if (!s_disc) return false;
-#if defined(_WIN32)
-    _fseeki64(s_disc, s64(offset), SEEK_SET);
+    if (s_discSize > 0 && offset + u64(len) > s_discSize) {
+        log("[dvd] out-of-range read at 0x%llX (%u bytes, disc %llu)\n",
+            (unsigned long long)offset, len, (unsigned long long)s_discSize);
+        return false;
+    }
+#if defined(__vita__)
+    // PS Vita standby / LiveArea suspend can invalidate open ux0: descriptors or interrupt an
+    // in-flight sceIoRead, and SD2Vita (sdstor) can take up to ~1-2 s on wake-up before ux0:
+    // accepts fresh opens/reads again. Reopen and retry before reporting a fatal disc error.
+    constexpr int kMaxAttempts = 60;
+    constexpr u32 kRetryDelayMs = 50;
 #else
-    fseeko(s_disc, off_t(offset), SEEK_SET);
+    constexpr int kMaxAttempts = 3;
+    constexpr u32 kRetryDelayMs = 10;
 #endif
-    return std::fread(dst, 1, len, s_disc) == len;
+    const int maxAttempts = s_discPath.empty() ? 1 : kMaxAttempts;
+    bool reopened = false;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        if (s_discReopen.load(std::memory_order_acquire) &&
+            s_discReopen.exchange(false, std::memory_order_acq_rel) && s_disc) {
+            std::fclose(s_disc);
+            s_disc = nullptr;
+        }
+        if (!s_disc && !s_discPath.empty()) {
+            s_disc = std::fopen(s_discPath.c_str(), "rb");
+            if (s_disc) reopened = true;
+        }
+        if (s_disc) {
+            std::clearerr(s_disc);
+            if (seekDisc(s_disc, offset) == 0) {
+                u8* out = static_cast<u8*>(dst);
+                u32 done = 0;
+                while (done < len) {
+                    const size_t got = std::fread(out + done, 1, len - done, s_disc);
+                    if (got == 0) break;
+                    done += u32(got);
+                }
+                if (done == len && !std::ferror(s_disc)) {
+                    if (reopened && attempt > 0) {
+                        log("[dvd] reopened disc image after %d retry attempt(s)\n", attempt);
+                    }
+                    return true;
+                }
+            }
+            if (!s_discPath.empty()) {
+                std::fclose(s_disc);
+                s_disc = nullptr;
+            }
+        }
+        if (attempt + 1 < maxAttempts) delayRetryMs(kRetryDelayMs);
+    }
+    log("[dvd] read FAILED at 0x%llX (%u bytes) after %d attempt(s)\n",
+        (unsigned long long)offset, len, maxAttempts);
+    return false;
 }
 
 void complete(const Request& r, s32 result) {
@@ -211,6 +279,13 @@ void worker() {
         // A read takes as long as on the console's drive: the game's streams (music, the movie
         // layers of cutscenes) start when their data arrives, and cutscenes are timed for that.
         // --fast-disc (SA2_FAST_DISC): nearly instant instead.
+        if (s_driveResetTiming.load(std::memory_order_acquire) &&
+            s_driveResetTiming.exchange(false, std::memory_order_acq_rel)) {
+            const double nowAfterRead = hostSeconds();
+            s_drive.aheadFrom = s_drive.aheadTo = 0;
+            s_drive.aheadT0 = s_drive.aheadT1 = 0;
+            if (s_drive.busyUntil > nowAfterRead) s_drive.busyUntil = nowAfterRead;
+        }
         const double start = std::max(reqTime, s_drive.busyUntil);
         const double done = fastDisc() ? start + 0.0005 + r.length / 16e6 : s_drive.read(r.offset, r.length, start);
         s_drive.busyUntil = done;
@@ -288,8 +363,32 @@ std::string dvdPendingSummary() {
 }
 
 void dvdOpenDisc(const std::string& path) {
-    s_disc = std::fopen(path.c_str(), "rb");
-    if (!s_disc) fatal("can't open disc image %s", path.c_str());
+    {
+        std::lock_guard g(s_discLock);
+        if (s_disc) {
+            std::fclose(s_disc);
+            s_disc = nullptr;
+        }
+        s_discPath.clear();
+        s_discSize = 0;
+        s_discReopen.store(false, std::memory_order_release);
+        s_disc = std::fopen(path.c_str(), "rb");
+        if (!s_disc) fatal("can't open disc image %s", path.c_str());
+#if defined(_WIN32)
+        if (_fseeki64(s_disc, 0, SEEK_END) == 0) {
+            const s64 endPos = _ftelli64(s_disc);
+            if (endPos > 0) s_discSize = u64(endPos);
+            _fseeki64(s_disc, 0, SEEK_SET);
+        }
+#else
+        if (fseeko(s_disc, 0, SEEK_END) == 0) {
+            const off_t endPos = ftello(s_disc);
+            if (endPos > 0) s_discSize = u64(endPos);
+            fseeko(s_disc, 0, SEEK_SET);
+        }
+#endif
+        s_discPath = path;
+    }
     // The apploader loads the FST to the top of MEM1 (room for the header's maximum FST size),
     // records it in the boot block and puts arena hi just below it. The game relies on this: it
     // hardcodes buffers (movie work area, module load address) up to a few hundred KB below.
@@ -397,4 +496,20 @@ HLE(DVDCancel) {
 
 // Wave 16: config.ini fast_disc = 1 makes reads nearly instant (A/B for the intro).
 void setFastDiscConfig(bool on) { s_fastDiscCfg.store(on, std::memory_order_relaxed); }
+
+void dvdNotifySuspend() {
+    s_discReopen.store(true, std::memory_order_release);
+    if (s_discLock.try_lock()) {
+        if (s_disc && !s_discPath.empty()) {
+            std::fclose(s_disc);
+            s_disc = nullptr;
+        }
+        s_discLock.unlock();
+    }
+}
+
+void dvdNotifyResume() {
+    s_discReopen.store(true, std::memory_order_release);
+    s_driveResetTiming.store(true, std::memory_order_release);
+}
 }  // namespace rt

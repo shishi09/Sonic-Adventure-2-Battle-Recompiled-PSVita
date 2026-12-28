@@ -924,7 +924,11 @@ void timerMain() {
         const AlarmEntry e = it->second;
         const u64 when = it->first;
         g_alarms.erase(it);
-        if (e.period) g_alarms.emplace(when + e.period, e);
+        if (e.period) {
+            u64 next = when + e.period;
+            if (next <= now) next += ((now - next) / e.period + 1) * e.period;
+            g_alarms.emplace(next, e);
+        }
         lk.unlock();
         postIrq([e](Ctx& c) {
             if (!e.period) wr32(e.alarm, 0);  // one-shot: handler cleared like OSAlarm does

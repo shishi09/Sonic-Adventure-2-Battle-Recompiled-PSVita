@@ -13,6 +13,7 @@
 #include "runtime/runtime.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -25,6 +26,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(__vita__)
+#include <psp2/kernel/threadmgr.h>
+#endif
 
 namespace rt {
 
@@ -83,6 +87,10 @@ void formatCard(std::vector<u8>& card, u32 mbit) {
 
 struct MemoryCard : Device {
     std::FILE* file = nullptr;
+    std::string cardPath;
+    bool cardBacked = false;
+    std::mutex ioMtx;
+    std::atomic<bool> reopenNeeded{false};
     std::vector<u8> image;
     u32 sizeMbit;
     u8 cmd = 0, status = 0x41;  // ready | unlocked
@@ -97,12 +105,14 @@ struct MemoryCard : Device {
     std::condition_variable dirtyCv;
     bool dirty = false;
     bool stopFlush = false;
+    std::atomic<bool> flushNow{false};
     u32 dirtyLo = 0, dirtyHi = 0;
     std::thread flushThread;
     std::recursive_mutex* busLock = nullptr;
 #endif
 
-    MemoryCard(const std::string& path, u32 mbit, std::recursive_mutex* lockPtr) : sizeMbit(mbit) {
+    MemoryCard(const std::string& path, u32 mbit, std::recursive_mutex* lockPtr)
+        : cardPath(path), sizeMbit(mbit) {
 #if defined(__vita__)
         busLock = lockPtr;
 #else
@@ -121,32 +131,122 @@ struct MemoryCard : Device {
             file = std::fopen(path.c_str(), "w+b");
             if (file) std::fwrite(image.data(), 1, image.size(), file);
         }
-        if (file) std::fflush(file);
-        log("[card] slot A: %s (%u blocks)%s\n", path.c_str(), u32(image.size() / 0x2000 - 5), file ? "" : " - CANNOT OPEN");
-#if defined(__vita__)
         if (file) {
+            std::fflush(file);
+            cardBacked = true;
+        }
+        log("[card] slot A: %s (%u blocks)%s\n", path.c_str(), u32(image.size() / 0x2000 - 5), cardBacked ? "" : " - CANNOT OPEN");
+#if defined(__vita__)
+        if (cardBacked) {
             flushThread = std::thread([this]() { flushLoop(); });
         }
 #endif
     }
     ~MemoryCard() override {
         flushSync(true);
+        std::lock_guard<std::mutex> io(ioMtx);
         if (file) {
             std::fclose(file);
             file = nullptr;
         }
     }
+
+    bool writeSpan(u32 lo, const u8* data, size_t len, bool allowWait) {
+        if (!cardBacked || len == 0) return true;
+        std::lock_guard<std::mutex> io(ioMtx);
+#if defined(__vita__)
+        const int maxAttempts = allowWait ? 60 : 3;
+        constexpr u32 kRetryMs = 50;
+#else
+        const int maxAttempts = allowWait ? 3 : 1;
+        constexpr u32 kRetryMs = 10;
+#endif
+        bool reopened = false;
+        for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+            if (reopenNeeded.load(std::memory_order_acquire) &&
+                reopenNeeded.exchange(false, std::memory_order_acq_rel) && file) {
+                std::fclose(file);
+                file = nullptr;
+            }
+            if (!file && !cardPath.empty()) {
+                file = std::fopen(cardPath.c_str(), "r+b");
+                if (file) reopened = true;
+            }
+            if (file) {
+                std::clearerr(file);
+                if (std::fseek(file, long(lo), SEEK_SET) == 0 &&
+                    std::fwrite(data, 1, len, file) == len &&
+                    std::fflush(file) == 0 &&
+                    !std::ferror(file)) {
+                    if (reopened && attempt > 0) {
+                        log("[card] reopened %s after %d retry attempt(s)\n", cardPath.c_str(), attempt);
+                    }
+                    return true;
+                }
+                std::fclose(file);
+                file = nullptr;
+            }
+            if (attempt + 1 < maxAttempts) {
+#if defined(__vita__)
+                sceKernelDelayThread(kRetryMs * 1000u);
+#else
+                std::this_thread::sleep_for(std::chrono::milliseconds(kRetryMs));
+#endif
+            }
+        }
+        log("[card] save write failed at 0x%X (%u bytes) on %s\n", lo, unsigned(len), cardPath.c_str());
+        return false;
+    }
+
+    void onSuspend() {
+        if (!cardBacked) return;
+#if defined(__vita__)
+        bool hasDirty = false;
+        {
+            std::lock_guard<std::mutex> dg(dirtyMtx);
+            hasDirty = dirty;
+            if (hasDirty) flushNow.store(true, std::memory_order_release);
+        }
+        if (hasDirty) {
+            dirtyCv.notify_all();
+            return;
+        }
+#endif
+        reopenNeeded.store(true, std::memory_order_release);
+        if (ioMtx.try_lock()) {
+            if (file) {
+                std::fclose(file);
+                file = nullptr;
+            }
+            ioMtx.unlock();
+        }
+    }
+
+    void onResume() {
+        if (!cardBacked) return;
+        reopenNeeded.store(true, std::memory_order_release);
+#if defined(__vita__)
+        flushNow.store(true, std::memory_order_release);
+        dirtyCv.notify_all();
+#endif
+    }
 #if defined(__vita__)
     void flushLoop() {
         std::vector<u8> buf;
+        bool lastWriteFailed = false;
         for (;;) {
             {
                 std::unique_lock<std::mutex> lk(dirtyMtx);
                 dirtyCv.wait(lk, [&]() { return dirty || stopFlush; });
                 if (stopFlush && !dirty) break;
-                if (!stopFlush) {
+                if (!stopFlush && !flushNow.exchange(false, std::memory_order_acq_rel)) {
                     // Coalesce burst of 128-byte page writes into one single SD-card write.
-                    dirtyCv.wait_for(lk, std::chrono::milliseconds(150), [&]() { return stopFlush; });
+                    const auto waitDur = lastWriteFailed ? std::chrono::milliseconds(500)
+                                                         : std::chrono::milliseconds(150);
+                    dirtyCv.wait_for(lk, waitDur, [&]() {
+                        return stopFlush || flushNow.load(std::memory_order_acquire);
+                    });
+                    flushNow.store(false, std::memory_order_release);
                 }
             }
             u32 lo = 0, hi = 0;
@@ -163,13 +263,25 @@ struct MemoryCard : Device {
                     hasWork = true;
                 }
             }
-            if (hasWork && file) {
-                std::fseek(file, long(lo), SEEK_SET);
-                std::fwrite(buf.data(), 1, buf.size(), file);
-                std::fflush(file);
+            if (hasWork) {
+                if (writeSpan(lo, buf.data(), buf.size(), true)) {
+                    lastWriteFailed = false;
+                } else {
+                    lastWriteFailed = true;
+                    // Re-queue [lo, hi) so dirty pages survive until ux0: comes back online.
+                    std::lock_guard<std::mutex> dg(dirtyMtx);
+                    if (!dirty) {
+                        dirtyLo = lo;
+                        dirtyHi = hi;
+                        dirty = true;
+                    } else {
+                        if (lo < dirtyLo) dirtyLo = lo;
+                        if (hi > dirtyHi) dirtyHi = hi;
+                    }
+                }
             }
             std::lock_guard<std::mutex> lk(dirtyMtx);
-            if (stopFlush && !dirty) break;
+            if (stopFlush && (!dirty || lastWriteFailed)) break;
         }
     }
     void flushSync(bool stop) {
@@ -181,7 +293,7 @@ struct MemoryCard : Device {
             dirtyCv.notify_all();
             if (flushThread.joinable()) flushThread.join();
         }
-        if (!file) return;
+        if (!cardBacked) return;
         u32 lo = 0, hi = 0;
         std::vector<u8> buf;
         {
@@ -195,14 +307,20 @@ struct MemoryCard : Device {
                 buf.assign(image.begin() + lo, image.begin() + hi);
             }
         }
-        if (!buf.empty()) {
-            std::fseek(file, long(lo), SEEK_SET);
-            std::fwrite(buf.data(), 1, buf.size(), file);
-            std::fflush(file);
+        if (!buf.empty() && !writeSpan(lo, buf.data(), buf.size(), true) && !stop) {
+            std::lock_guard<std::mutex> dg(dirtyMtx);
+            if (!dirty) {
+                dirtyLo = lo;
+                dirtyHi = hi;
+                dirty = true;
+            } else {
+                if (lo < dirtyLo) dirtyLo = lo;
+                if (hi > dirtyHi) dirtyHi = hi;
+            }
         }
     }
     void persist(u32 off, u32 len) {
-        if (!file || len == 0) return;
+        if (!cardBacked || len == 0) return;
         const u32 hi = std::min<u32>(off + len, u32(image.size()));
         if (hi <= off) return;
         {
@@ -221,10 +339,7 @@ struct MemoryCard : Device {
 #else
     void flushSync(bool) {}
     void persist(u32 off, u32 len) {
-        if (!file) return;
-        std::fseek(file, long(off), SEEK_SET);
-        std::fwrite(&image[off], 1, len, file);
-        std::fflush(file);
+        writeSpan(off, &image[off], len, true);
     }
 #endif
     u32 mask(u32 a) const { return a % u32(image.size()); }
@@ -446,6 +561,14 @@ void exiWrite32(u32 off, u32 v) {
 
 void exiFlushCardNow() {
     if (s_cardA) s_cardA->flushSync(true);
+}
+
+void exiNotifySuspend() {
+    if (s_cardA) s_cardA->onSuspend();
+}
+
+void exiNotifyResume() {
+    if (s_cardA) s_cardA->onResume();
 }
 
 }  // namespace rt

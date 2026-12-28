@@ -237,11 +237,17 @@ VitaConfig* s_powerCfg = nullptr;
 int vitaPowerCallback(int /*notifyId*/, int /*notifyCount*/, int powerInfo, void* /*common*/) {
     if (powerInfo & (SCE_POWER_CB_SYSTEM_SUSPEND | SCE_POWER_CB_APP_SUSPEND)) {
         audioSetSuspended(true);
-        log("[vita] power: suspending (audio muted cleanly)\n");
+        exiNotifySuspend();
+        dvdNotifySuspend();
+        log("[vita] power: suspending (audio muted, ux0 handles queued for reopen)\n");
+        logNotifySuspend();
     }
     if (powerInfo & (SCE_POWER_CB_SYSTEM_RESUMING | SCE_POWER_CB_SYSTEM_RESUME |
                      SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_APP_RESUMING |
                      SCE_POWER_CB_AFTER_SYSTEM_RESUME)) {
+        logNotifyResume();
+        dvdNotifyResume();
+        exiNotifyResume();
         const int cfgMhz = s_powerCfg ? s_powerCfg->cpuClockMhz : 444;
         vitaSetCpuClock(cfgMhz);  // Wave 68: 500 = built-in overclock; 0: plugin's clock
         scePowerSetBusClockFrequency(222);
@@ -249,7 +255,7 @@ int vitaPowerCallback(int /*notifyId*/, int /*notifyCount*/, int powerInfo, void
         scePowerSetGpuXbarClockFrequency(166);
         g_vitaResumePending.store(true, std::memory_order_release);
         audioSetSuspended(false);
-        log("[vita] power: resumed (audio & pad resynced)\n");
+        log("[vita] power: resumed (audio, pad & ux0 handles resynced)\n");
         logClocks("after resume", cfgMhz);
     }
     return 0;

@@ -578,7 +578,25 @@ const RelModuleCode* vitaLoadRelModule(u32 id) {
     const RelModuleCode* modCode = nullptr;
     VitaRelBootArgs boot{&s_hostApi, &modCode};
     int status = 0;
-    const SceUID uid = sceKernelLoadStartModule(path.c_str(), sizeof(boot), &boot, 0, nullptr, &status);
+    SceUID uid = -1;
+    constexpr int kMaxLoadAttempts = 60;
+    for (int attempt = 0; attempt < kMaxLoadAttempts; ++attempt) {
+        modCode = nullptr;
+        status = 0;
+        uid = sceKernelLoadStartModule(path.c_str(), sizeof(boot), &boot, 0, nullptr, &status);
+        if (uid >= 0 && modCode) {
+            if (attempt > 0) {
+                log("[vita-rel] loaded %s after %d retry attempt(s)\n", path.c_str(), attempt);
+            }
+            break;
+        }
+        if (uid >= 0) {
+            int stopRes = 0;
+            sceKernelStopUnloadModule(uid, 0, nullptr, 0, nullptr, &stopRes);
+            uid = -1;
+        }
+        if (attempt + 1 < kMaxLoadAttempts) sceKernelDelayThread(50 * 1000);
+    }
     if (uid < 0 || !modCode) {
         log("[vita-rel] FAILED to load %s (uid=0x%08X status=%d)\n", path.c_str(), u32(uid), status);
         return nullptr;

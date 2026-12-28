@@ -79,6 +79,12 @@ std::string guestFormat(Ctx& c, u32 fmtAddr, int firstGpr, int firstFpr);
 constexpr u32 kInterruptTable = 0x80003040;
 void raiseInterrupt(u32 id, void (*before)() = nullptr);
 void exiFlushCardNow();
+void exiNotifySuspend();
+void exiNotifyResume();
+void dvdNotifySuspend();
+void dvdNotifyResume();
+void logNotifySuspend();
+void logNotifyResume();
 
 // ---- time ----
 u64 timebase();  // guest time base: 40.5 MHz (bus clock / 4) since boot

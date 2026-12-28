@@ -25,6 +25,8 @@ namespace rt {
 static std::mutex s_logLock;
 static std::mutex s_logIoLock;
 static std::FILE* s_logFile = nullptr;  // logToFile: a copy of everything logged, each line timed
+static std::string s_logPath;
+static std::atomic<bool> s_logReopen{false};
 // Wave 59 async mode (logSetAsync): log() only appends the timed text to s_pending, in memory. A
 // writer thread (Core 0 on Vita) writes it to stdout and the file 5 times a second, so
 // the caller (Core 1 game code, the Core 0 render loop) never waits for the memory card, nor for
@@ -38,7 +40,29 @@ static bool s_lineStart = true;        // s_logLock
 void logToFile(const char* path) {
     std::lock_guard io(s_logIoLock);
     std::lock_guard g(s_logLock);
-    s_logFile = std::fopen(path, "w");
+    if (s_logFile) {
+        std::fclose(s_logFile);
+        s_logFile = nullptr;
+    }
+    s_logPath = path ? path : "";
+    s_logReopen.store(false, std::memory_order_release);
+    if (!s_logPath.empty()) s_logFile = std::fopen(s_logPath.c_str(), "w");
+}
+
+void logNotifySuspend() {
+    s_logReopen.store(true, std::memory_order_release);
+    if (s_logIoLock.try_lock()) {
+        if (s_logFile && !s_logPath.empty()) {
+            std::fflush(s_logFile);
+            std::fclose(s_logFile);
+            s_logFile = nullptr;
+        }
+        s_logIoLock.unlock();
+    }
+}
+
+void logNotifyResume() {
+    s_logReopen.store(true, std::memory_order_release);
 }
 #if defined(__vita__)
 void vitaScreenLog(const char* text);
@@ -63,6 +87,32 @@ void appendTimed(std::string& out, const char* buf, double t) {
         p += n;
     }
 }
+// Writes to s_logFile, reopening in append mode if invalidated across suspend/resume.
+// Caller holds s_logIoLock. Never sleeps so logging never stalls gameplay.
+void writeLogFile(const char* data, size_t len) {
+    if (s_logReopen.load(std::memory_order_acquire) &&
+        s_logReopen.exchange(false, std::memory_order_acq_rel) && s_logFile) {
+        std::fclose(s_logFile);
+        s_logFile = nullptr;
+    }
+    if (!s_logFile && !s_logPath.empty()) {
+        s_logFile = std::fopen(s_logPath.c_str(), "a");
+    }
+    if (!s_logFile) return;
+    if (std::fwrite(data, 1, len, s_logFile) == len && std::fflush(s_logFile) == 0 && !std::ferror(s_logFile)) {
+        return;
+    }
+    std::fclose(s_logFile);
+    s_logFile = nullptr;
+    if (!s_logPath.empty()) {
+        s_logFile = std::fopen(s_logPath.c_str(), "a");
+        if (s_logFile) {
+            std::fwrite(data, 1, len, s_logFile);
+            std::fflush(s_logFile);
+        }
+    }
+}
+
 // Writes the pending async text out. Holds s_logIoLock (not s_logLock).
 void logWritePending(std::string& chunk) {
     {
@@ -78,10 +128,7 @@ void logWritePending(std::string& chunk) {
     if (chunk.empty()) return;
     std::fwrite(chunk.data(), 1, chunk.size(), stdout);
     std::fflush(stdout);
-    if (s_logFile) {
-        std::fwrite(chunk.data(), 1, chunk.size(), s_logFile);
-        std::fflush(s_logFile);
-    }
+    writeLogFile(chunk.data(), chunk.size());
     chunk.clear();
 }
 std::string s_writerChunk;  // the writer thread's buffer, reused (s_logIoLock)
@@ -152,11 +199,10 @@ void vlog(const char* fmt, va_list ap) {
     std::vfprintf(stdout, fmt, copy);
     va_end(copy);
     std::fflush(stdout);
-    if (s_logFile) {
+    if (s_logFile || !s_logPath.empty()) {
         std::string& out = s_writerChunk;
         appendTimed(out, buf, logClock());
-        std::fwrite(out.data(), 1, out.size(), s_logFile);
-        std::fflush(s_logFile);
+        writeLogFile(out.data(), out.size());
         out.clear();  // empty again: the async writer swaps this buffer with s_pending
     }
 }
